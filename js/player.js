@@ -9,7 +9,7 @@ export const PLAYER_TABS = [
 ];
 
 const tile = (m, v, cmp, cmpLabel) => `<div class="tile"><span>${esc(MET[m].label)}</span><b>${fmt(v, MET[m].dp)}<small>${esc(MET[m].unit)}</small></b>${cmp !== undefined ? diffBadge(v, cmp, cmpLabel) : ''}${cmp !== undefined && cmp !== null ? `<em>${esc(cmpLabel === 'vs squad' ? 'Squad avg' : cmpLabel === 'vs team' ? 'Team avg' : 'Compare')} ${fmt(cmp, MET[m].dp)}</em>` : ''}</div>`;
-const mdTag = (md) => (md ? `<span class="md md-${esc(String(md).replace(/[^a-z0-9]/gi, '').toLowerCase())}">${esc(md)}</span>` : '');
+const mdTag = (md) => (md ? `<span class="md md-${esc(String(md).replace(/\+/g, 'p').replace(/[^a-z0-9]/gi, '').toLowerCase())}">${esc(md)}</span>` : '');
 const empty = (msg) => `<div class="empty"><p>${esc(msg)}</p></div>`;
 const slugOf = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 export function avatar(ix, p, cls = '') {

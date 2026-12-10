@@ -207,9 +207,15 @@ export function readDashboardExport(json) {
       week_start: ws,
       days: data.days.slice(0, 7).map((d) => {
         d = d || {};
-        if (d.mode === 'match') return { mode: 'match', title: [d.g1, d.g3].filter(Boolean).join(' · ') || 'Match', sub: d.g2 || '', items: d.report && d.report !== 'TBC' ? [{ t: d.report, lab: 'Report' }] : [] };
-        if (d.mode === 'sess') return { mode: 'session', title: d.phys || 'Training', sub: [d.int && `${d.int} intensity`, d.vol && `${d.vol} volume`].filter(Boolean).join(' · '), items: (d.items || []).map((i) => ({ t: i.t || '', lab: i.lab || '' })) };
-        return { mode: 'rest', title: d.restLab || d.phys || 'Rest' };
+        if (d.mode === 'match') {
+          const g1 = String(d.g1 || '').replace(/^GAME\s*/i, '');
+          const opp = g1.replace(/^v\s+/i, '').replace(/\s*\((H|A)\)\s*$/, '').trim();
+          const venue = /\(A\)/.test(g1) ? 'Away' : /\(H\)/.test(g1) ? 'Home' : '';
+          const ko = String(d.g3 || '').replace(/\s*K\/?O\s*$/i, '').trim();
+          return { mode: 'match', opp, venue, ko, comp: d.g2 || '', title: opp ? `v ${opp}${venue ? ` (${venue[0]})` : ''}` : 'Match', sub: [ko && `${ko} K/O`, d.g2].filter(Boolean).join(' · '), items: d.report && d.report !== 'TBC' ? [{ t: d.report, lab: 'Report time' }] : [] };
+        }
+        if (d.mode === 'sess') return { mode: 'session', phys: d.phys || '', int: d.int || '', vol: d.vol || '', title: d.phys || 'Training', sub: [d.int && `${d.int} intensity`, d.vol && `${d.vol} volume`].filter(Boolean).join(' · '), items: (d.items || []).map((i) => ({ t: i.t || '', lab: i.lab || '' })) };
+        return { mode: 'rest', phys: d.restLab || d.phys || 'Rest', title: d.restLab || d.phys || 'Rest' };
       }),
     });
   }

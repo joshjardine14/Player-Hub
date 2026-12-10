@@ -331,40 +331,122 @@ export function gymStaff(ctx) {
 }
 
 // ------------------------------------------------------------ Schedule
+// Weekly schedule editor – modelled on the dashboard's week planner:
+// a card per day, a type dropdown, pick-lists and time pickers, rows you
+// can reorder, sensible defaults, MD codes worked out from the match day.
+const SESSION_TYPES = ['Tactical / speed', 'Activation & set pieces', 'Strength & conditioning', 'Hybrid', 'Match prep', 'Recovery', 'Top-up', 'Testing', 'Individual'];
+const REST_TYPES = ['Rest and recovery', 'Day off', 'Recovery session', 'Travel'];
+const LEVELS = ['', 'Low', 'Moderate', 'High'];
+const ITEM_LABELS = ['Report time', 'Breakfast', 'Team meeting', 'Video analysis', 'Activation', 'Training', 'Gym', 'Recovery', 'Lunch', 'Travel', 'Depart', 'Pre-match meal', 'Kick-off', 'Pool'];
+const DEFAULT_ITEMS = () => [{ t: '09:30', lab: 'Report time' }, { t: '09:30', lab: 'Breakfast' }, { t: '10:00', lab: 'Team meeting' }, { t: '10:15', lab: 'Activation' }, { t: '11:00', lab: 'Training' }, { t: '12:30', lab: 'Gym' }, { t: '13:00', lab: 'Lunch' }];
+const MEALS = /breakfast|lunch|dinner|meal|snack/i;
+function mdCodes(days) {
+  const m = days.map((d, i) => (d.mode === 'match' ? i : -1)).filter((i) => i >= 0);
+  return days.map((d, i) => {
+    if (d.mode === 'match') return 'MD';
+    if (d.mode === 'rest' || !m.length) return '';
+    const next = m.find((x) => x > i), prev = [...m].reverse().find((x) => x < i);
+    if (next !== undefined && (prev === undefined || next - i <= i - prev)) return `MD-${next - i}`;
+    return prev !== undefined ? `MD+${i - prev}` : '';
+  });
+}
+function fillDay(d, md) {
+  // derive what players see (title/sub/items) from the editor fields
+  const out = { ...d, items: (d.items || []).filter((x) => x.lab || x.t) };
+  if (d.mode === 'match') { out.title = d.opp ? `v ${d.opp}${d.venue ? ` (${d.venue === 'Home' ? 'H' : 'A'})` : ''}` : 'Match'; out.sub = [d.ko && `${d.ko} K/O`, d.comp].filter(Boolean).join(' · '); }
+  else if (d.mode === 'session') { out.title = d.phys || 'Training'; out.sub = [d.int && `${d.int} intensity`, d.vol && `${d.vol} volume`].filter(Boolean).join(' · '); }
+  else { out.title = d.phys || 'Rest'; out.sub = ''; out.items = []; }
+  out.md = d.mdManual ? d.md : md;
+  return out;
+}
+const opts = (list, cur) => list.map((o) => `<option${o === cur ? ' selected' : ''} value="${esc(o)}">${esc(o || '–')}</option>`).join('');
 export function schedule(ctx) {
   const st = ctx.state;
   const ws = st.week || weekStart(today());
   const cur = ctx.cache.schedule.find((s) => s.week_start === ws);
   const prev = ctx.cache.schedule.filter((s) => s.week_start < ws).sort((a, b) => b.week_start.localeCompare(a.week_start))[0];
-  const days = st.draft?.week_start === ws ? st.draft.days : cur?.days || Array.from({ length: 7 }, () => ({ mode: 'rest', title: 'Rest' }));
-  const note = st.draft?.week_start === ws ? st.draft.note : cur?.note || '';
+  // editor state: work on a draft copy; older saved weeks get editor fields recovered from title/sub
+  const toDraft = (src, note, dirty) => ({ week_start: ws, note: note || '', dirty, days: structuredClone(src).map((d) => {
+      d = d || { mode: 'rest' };
+      if (d.mode === 'session' && d.phys === undefined) { d.phys = d.title || ''; const s = d.sub || ''; d.int = (s.match(/(Low|Moderate|High) intensity/) || [])[1] || ''; d.vol = (s.match(/(Low|Moderate|High) volume/) || [])[1] || ''; }
+      if (d.mode === 'match' && d.opp === undefined) { const t = String(d.title || '').replace(/^GAME\s*/i, ''); d.opp = t.replace(/^(v|vs|@)\.?\s+/i, '').replace(/\s*\((H|A)\).*$/, '').replace(/^Match$/, ''); d.venue = /\(A\)/.test(t) ? 'Away' : /\(H\)/.test(t) ? 'Home' : ''; d.ko = (String(d.sub || '').match(/(\d{1,2}[:.]\d{2}\s*(am|pm)?)/i) || [])[1] || ''; }
+      if (d.mode !== 'session' && d.mode !== 'match' && d.phys === undefined) d.phys = d.title || 'Rest and recovery';
+      d.items = d.items || [];
+      return d;
+    }) });
+  if (st.draft?.week_start !== ws) st.draft = toDraft(cur?.days || Array.from({ length: 7 }, () => ({ mode: 'rest', phys: 'Rest and recovery' })), cur?.note, false);
+  const D = st.draft;
+  const codes = mdCodes(D.days);
+  const pub = D.days.map((d, i) => fillDay(d, codes[i]));
+  const dayCard = (d, i) => {
+    const date = addDays(ws, i);
+    const items = d.items.map((it, j) => `<div class="wsit${MEALS.test(it.lab) ? ' meal' : ''}" data-j="${j}">
+        <span class="ord"><button type="button" data-a="up" aria-label="Move up"${j ? '' : ' disabled'}>▲</button><button type="button" data-a="dn" aria-label="Move down"${j < d.items.length - 1 ? '' : ' disabled'}>▼</button></span>
+        <input type="time" class="wst" data-f="t" value="${esc(/^\d{1,2}:\d{2}$/.test(it.t) ? it.t.padStart(5, '0') : '')}" aria-label="Time">
+        <input class="wsl" data-f="lab" list="ws-labels" value="${esc(it.lab)}" aria-label="Activity" placeholder="Activity">
+        <button type="button" class="x" data-a="del" aria-label="Remove ${esc(it.lab || 'row')}">×</button></div>`).join('');
+    return `<div class="wscard ws-${d.mode}${date === today() ? ' today' : ''}" data-i="${i}">
+      <div class="wsch"><b>${DOW[i]}</b><small>${esc(nice(date))}</small><span class="mdt">${codes[i] && !d.mdManual ? esc(codes[i]) : esc(d.mdManual ? d.md : '')}</span></div>
+      <select data-f="mode" aria-label="${DOW[i]} type"><option value="session"${d.mode === 'session' ? ' selected' : ''}>Training</option><option value="match"${d.mode === 'match' ? ' selected' : ''}>Match</option><option value="rest"${d.mode !== 'session' && d.mode !== 'match' ? ' selected' : ''}>Rest / off</option></select>
+      ${d.mode === 'session' ? `<label>Session<select data-f="phys">${opts(SESSION_TYPES.includes(d.phys) || !d.phys ? SESSION_TYPES : [d.phys, ...SESSION_TYPES], d.phys)}</select></label>
+        <div class="two"><label>Intensity<select data-f="int">${opts(LEVELS, d.int || '')}</select></label><label>Volume<select data-f="vol">${opts(LEVELS, d.vol || '')}</select></label></div>`
+      : d.mode === 'match' ? `<label>Opponent<input data-f="opp" value="${esc(d.opp || '')}" placeholder="e.g. Barnsley"></label>
+        <div class="two"><label>Venue<select data-f="venue">${opts(['', 'Home', 'Away'], d.venue || '')}</select></label><label>Kick-off<input data-f="ko" value="${esc(d.ko || '')}" placeholder="3:00pm"></label></div>`
+      : `<label>Label<select data-f="phys">${opts(REST_TYPES.includes(d.phys) || !d.phys ? REST_TYPES : [d.phys, ...REST_TYPES], d.phys)}</select></label>`}
+      ${d.mode !== 'rest' ? `<div class="wsits">${items}</div><button type="button" class="btn sm" data-a="add">+ Add</button>` : ''}
+    </div>`;
+  };
   return {
     html: `<section class="card"><div class="ch"><h3>Weekly schedule</h3>
       <div class="row"><button class="btn sm" id="s-prev" aria-label="Previous week">←</button><input class="in" type="date" id="s-week" value="${esc(ws)}" aria-label="Week"><button class="btn sm" id="s-next" aria-label="Next week">→</button></div></div>
-      <p class="hint">Week commencing ${esc(niceLong(ws))}. ${cur ? 'Published – players can see it.' : '<b>Not published yet.</b>'}${prev && !cur ? ` <button class="lnk" id="s-copy">Copy from w/c ${esc(nice(prev.week_start))}</button>` : ''}</p>
-      <div class="sdays">${days.map((d, i) => `<div class="sday" data-i="${i}"><header><b>${DOW[i]}</b> <small>${esc(nice(addDays(ws, i)))}</small></header>
-        <select class="in" data-k="mode"><option value="session"${d.mode === 'session' ? ' selected' : ''}>Training</option><option value="match"${d.mode === 'match' ? ' selected' : ''}>Match</option><option value="rest"${d.mode !== 'session' && d.mode !== 'match' ? ' selected' : ''}>Rest / off</option></select>
-        <input class="in" data-k="title" value="${esc(d.title || '')}" placeholder="Title" aria-label="${DOW[i]} title">
-        <input class="in" data-k="md" value="${esc(d.md || '')}" placeholder="MD code" aria-label="${DOW[i]} MD code">
-        <input class="in" data-k="sub" value="${esc(d.sub || '')}" placeholder="Detail (optional)" aria-label="${DOW[i]} detail">
-        <textarea class="in" data-k="items" rows="4" placeholder="09:30 Report&#10;11:00 Training" aria-label="${DOW[i]} timings">${esc((d.items || []).map((x) => `${x.t ? x.t + ' ' : ''}${x.lab}`).join('\n'))}</textarea></div>`).join('')}</div>
-      <label class="full">Note to the squad<input class="in" id="s-note" value="${esc(note)}"></label>
+      <p class="hint">Week commencing ${esc(niceLong(ws))} · ${cur ? (D.dirty ? '<b>Unsaved changes</b>' : 'Published – players can see it.') : '<b>Not published yet.</b>'}
+        ${prev ? ` <button class="lnk" id="s-copy">Copy w/c ${esc(nice(prev.week_start))}</button>` : ''} · <button class="lnk" id="s-std">Fill a standard week</button></p>
+      <datalist id="ws-labels">${ITEM_LABELS.map((l) => `<option value="${esc(l)}">`).join('')}</datalist>
+      <div class="wsscroll"><div class="wsgrid">${D.days.map(dayCard).join('')}</div></div>
+      <label class="full">Note to the squad<input class="in" id="s-note" value="${esc(D.note || '')}" placeholder="Optional – shows under the week"></label>
       <div class="row end">${cur ? '<button class="btn warn" id="s-del">Unpublish</button>' : ''}<button class="btn pri" id="s-save">${cur ? 'Save changes' : 'Publish week'}</button></div></section>
-      <section class="card"><h3>Preview</h3>${scheduleStrip({ week_start: ws, days, note })}</section>`,
+      <section class="card"><h3>What players see</h3><div id="s-prev-strip">${scheduleStrip({ week_start: ws, days: pub, note: D.note })}</div></section>`,
     bind(root) {
-      const read = () => $$('.sday', root).map((b) => {
-        const g = (k) => $(`[data-k=${k}]`, b).value.trim();
-        const items = g('items').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const m = l.match(/^(\d{1,2}[:.]\d{2}|TBC)\s+(.*)$/i); return m ? { t: m[1], lab: m[2] } : { t: '', lab: l }; });
-        return { mode: g('mode'), title: g('title'), md: g('md'), sub: g('sub'), items };
-      });
-      const go = (w) => { st.week = weekStart(w); st.draft = null; ctx.rerender(); };
+      const touch = (full) => { D.dirty = true; if (full) ctx.rerender(); else { const c2 = mdCodes(D.days); $('#s-prev-strip', root).innerHTML = scheduleStrip({ week_start: ws, days: D.days.map((d, i) => fillDay(d, c2[i])), note: D.note }); } };
+      const go = (w) => { if (D.dirty && !confirm('Discard unsaved changes to this week?')) return; st.week = weekStart(w); st.draft = null; ctx.rerender(); };
       $('#s-prev', root).addEventListener('click', () => go(addDays(ws, -7)));
       $('#s-next', root).addEventListener('click', () => go(addDays(ws, 7)));
       $('#s-week', root).addEventListener('change', (e) => e.target.value && go(e.target.value));
-      $('#s-copy', root)?.addEventListener('click', () => { st.draft = { week_start: ws, days: structuredClone(prev.days), note: prev.note || '' }; ctx.rerender(); });
-      $$('.sday .in', root).forEach((el) => el.addEventListener('change', () => { st.draft = { week_start: ws, days: read(), note: val(root, '#s-note') }; ctx.rerender(); }));
-      $('#s-save', root).addEventListener('click', (e) => busy(e.target, async () => { await ctx.save('schedule', [{ week_start: ws, days: read(), note: val(root, '#s-note') || null }]); st.draft = null; toast('Schedule published.'); await ctx.reload(); }));
-      $('#s-del', root)?.addEventListener('click', (e) => { if (confirm('Unpublish this week?')) busy(e.target, async () => { await ctx.del('schedule', { week_start: ws }); toast('Unpublished.'); await ctx.reload(); }); });
+      $('#s-copy', root)?.addEventListener('click', () => { st.draft = toDraft(prev.days, prev.note, true); ctx.rerender(); });
+      $('#s-std', root).addEventListener('click', () => { const days = Array.from({ length: 7 }, (_, i) => (i === 5 ? { mode: 'match', opp: '', venue: '', ko: '3:00pm', items: [{ t: '13:30', lab: 'Report time' }] } : i === 6 ? { mode: 'rest', phys: 'Day off', items: [] } : i === 2 ? { mode: 'rest', phys: 'Rest and recovery', items: [] } : { mode: 'session', phys: i === 4 ? 'Activation & set pieces' : i === 3 ? 'Tactical / speed' : 'Strength & conditioning', int: i === 4 ? 'Low' : 'High', vol: i === 4 ? 'Low' : 'Moderate', items: DEFAULT_ITEMS() })); D.days = days; touch(true); });
+      $('#s-note', root).addEventListener('input', (e) => { D.note = e.target.value; touch(false); });
+      $$('.wscard', root).forEach((card) => {
+        const d = D.days[+card.dataset.i];
+        card.addEventListener('change', (e) => {
+          const f = e.target.dataset.f; if (!f) return;
+          if (f === 'mode') {
+            d.mode = e.target.value;
+            if (d.mode === 'session') { if (!d.items?.length) d.items = DEFAULT_ITEMS(); if (!SESSION_TYPES.includes(d.phys)) d.phys = SESSION_TYPES[0]; d.int ||= 'Moderate'; d.vol ||= 'Moderate'; }
+            else if (d.mode === 'match') { d.items = d.items?.length && d.items.some((x) => /report/i.test(x.lab)) ? d.items.filter((x) => /report|meal|depart|kick/i.test(x.lab)) : [{ t: '13:30', lab: 'Report time' }]; d.ko ||= '3:00pm'; }
+            else { d.phys = REST_TYPES[0]; }
+            touch(true); return;
+          }
+          const row = e.target.closest('.wsit');
+          if (row) { d.items[+row.dataset.j][f] = e.target.value; if (f === 'lab') row.classList.toggle('meal', MEALS.test(e.target.value)); touch(false); return; }
+          d[f] = e.target.value; touch(false);
+        });
+        card.addEventListener('input', (e) => { const f = e.target.dataset.f; if (!f || e.target.tagName === 'SELECT') return; const row = e.target.closest('.wsit'); if (row) d.items[+row.dataset.j][f] = e.target.value; else d[f] = e.target.value; touch(false); });
+        card.addEventListener('click', (e) => {
+          const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+          if (a === 'add') { const last = d.items[d.items.length - 1]; d.items.push({ t: last?.t || '', lab: '' }); touch(true); setTimeout(() => { const c = $(`.wscard[data-i="${card.dataset.i}"] .wsit:last-child .wsl`, root.ownerDocument); c?.focus(); }, 0); return; }
+          const j = +e.target.closest('.wsit').dataset.j;
+          if (a === 'del') d.items.splice(j, 1);
+          if (a === 'up' && j > 0) [d.items[j - 1], d.items[j]] = [d.items[j], d.items[j - 1]];
+          if (a === 'dn' && j < d.items.length - 1) [d.items[j + 1], d.items[j]] = [d.items[j], d.items[j + 1]];
+          touch(true);
+        });
+      });
+      $('#s-save', root).addEventListener('click', (e) => busy(e.target, async () => {
+        const c2 = mdCodes(D.days);
+        await ctx.save('schedule', [{ week_start: ws, days: D.days.map((d, i) => fillDay(d, c2[i])), note: D.note || null }]);
+        st.draft = null; toast('Schedule published – players can see it.'); await ctx.reload();
+      }));
+      $('#s-del', root)?.addEventListener('click', (e) => { if (confirm('Unpublish this week? Players will no longer see it.')) busy(e.target, async () => { await ctx.del('schedule', { week_start: ws }); st.draft = null; toast('Unpublished.'); await ctx.reload(); }); });
     },
   };
 }

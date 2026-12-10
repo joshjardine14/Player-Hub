@@ -118,7 +118,7 @@ function header() {
   const staffBar = S.me.staff ? `<div class="modes"><button class="mode${S.mode === 'staff' ? ' on' : ''}" data-mode="staff">Staff hub</button><button class="mode${S.mode === 'player' ? ' on' : ''}" data-mode="player">Preview as player</button>${S.mode === 'player' ? `<select class="pv" id="pvsel" aria-label="Previewing player">${S.ix.players.map((p) => `<option value="${esc(p.id)}"${p.id === S.pid ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select><span class="pvnote">Only staff see this switcher</span>` : ''}</div>` : '';
   const hero = S.ix.brand?.hero ? ` style="--hero:url('${esc(S.ix.img(S.ix.brand.hero))}')"` : '';
   return `<header class="band${hero ? ' hasimg' : ''}"${hero}><div class="wrap bandin">${brand()}
-    <div class="who">${S.store.mode === 'demo' ? '<span class="demo-b sm">Demo</span>' : ''}${!S.me.staff && me ? avatar(me, 'sm') : ''}<span class="em">${esc(S.me.staff ? 'Staff' : me?.name || '')}</span><button class="lnk light" id="so">Log out</button></div></div>
+    <div class="who">${S.store.mode === 'demo' ? '<span class="demo-b sm">Demo</span>' : ''}${!S.me.staff && me ? avatar(me, 'sm') : ''}<span class="em">${esc(S.me.staff ? 'Staff' : me?.name || '')}</span><button class="fsbtn" id="theme" aria-label="Switch to ${document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'} mode">${document.documentElement.dataset.theme === 'dark' ? '☀ Light' : '☾ Dark'}</button><button class="lnk light" id="so">Log out</button></div></div>
     <div class="wrap">${staffBar}<nav class="tabs" aria-label="Sections">${tabs().map(([k, l]) => `<button class="tab" data-tab="${k}"${k === S.tab ? ' aria-current="page"' : ''}>${esc(l)}</button>`).join('')}</nav></div></header>
     <main class="wrap" id="main"></main>`;
 }
@@ -157,6 +157,7 @@ function renderMain() {
 function render() {
   app.innerHTML = header();
   $('#so').addEventListener('click', signOut);
+  $('#theme').addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('ph-theme', t); render(); });
   app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
   app.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.mode === 'staff' ? 'overview' : 'home', b.dataset.mode)));
   $('#pvsel')?.addEventListener('change', (e) => { if (!S.me.staff) return; S.pid = e.target.value; S.tabState = Object.fromEntries(Object.entries(S.tabState).filter(([k]) => k.startsWith('staff:'))); render(); });
