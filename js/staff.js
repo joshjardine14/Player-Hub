@@ -1,9 +1,9 @@
 // Staff hub views. Each returns { html, bind? }. All writes go through ctx.save / ctx.del.
 import { esc, fmt, nice, niceLong, today, weekStart, addDays, DOW, parseCSV, toISODate, num, toast, $, $$ } from './util.js';
 import { METRICS, MET, COLUMN_GUESS, sessionTotals } from './metrics.js';
-import { readDashboardExport, planImport, IMPORT_GROUPS, readGpsCsv, readTestsCsv } from './importer.js';
+import { readDashboardExport, planImport, IMPORT_GROUPS, readGpsCsv, readTestsCsv, readFilesExport, photoPlan, b64ToBlob } from './importer.js';
 import { totals, nameOf } from './data.js';
-import { scheduleStrip } from './player.js';
+import { scheduleStrip, avatar } from './player.js';
 
 export const STAFF_TABS = [
   ['overview', 'Overview'], ['players', 'Players'], ['import', 'Import from dashboard'], ['gps', 'GPS upload'],
@@ -51,7 +51,7 @@ export function overview(ctx) {
 export function players(ctx) {
   const { cache, ix } = ctx;
   const login = new Map(cache.player_logins.map((l) => [l.player_id, l.email]));
-  const row = (p) => `<tr data-id="${esc(p.id)}"><td><input class="in" data-f="number" type="number" value="${esc(p.number ?? '')}" aria-label="Squad number" style="width:64px"></td>
+  const row = (p) => `<tr data-id="${esc(p.id)}"><td><label class="phup" title="Change photo">${avatar(ix, p, 'sm')}<input type="file" data-f="photo" accept="image/*" aria-label="Photo for ${esc(p.name)}"></label></td><td><input class="in" data-f="number" type="number" value="${esc(p.number ?? '')}" aria-label="Squad number" style="width:64px"></td>
     <td><input class="in" data-f="name" value="${esc(p.name)}" aria-label="Name"></td>
     <td><input class="in" data-f="position" value="${esc(p.position ?? '')}" aria-label="Position" style="width:80px"></td>
     <td><input class="in" data-f="email" type="email" value="${esc(login.get(p.id) || '')}" placeholder="login email" aria-label="Login email"></td>
@@ -60,7 +60,7 @@ export function players(ctx) {
   return {
     html: `<section class="card"><div class="ch"><h3>Squad</h3><span>${ix.players.length} players</span></div>
       <p class="hint">A player logs in with the <b>login email</b> you set here. They create their own password the first time (“Create account” on the login screen). Until you add their email, they can’t see anything.</p>
-      <div class="tblw"><table class="tbl edit"><thead><tr><th>No.</th><th>Name</th><th>Pos.</th><th>Login email</th><th></th><th></th></tr></thead><tbody>${ix.players.map(row).join('')}</tbody></table></div>
+      <div class="tblw"><table class="tbl edit"><thead><tr><th>Photo</th><th>No.</th><th>Name</th><th>Pos.</th><th>Login email</th><th></th><th></th></tr></thead><tbody>${ix.players.map(row).join('')}</tbody></table></div>
       <h4>Add a player</h4>
       <div class="row wrap"><input class="in" id="np-num" type="number" placeholder="No." style="width:70px" aria-label="Number"><input class="in" id="np-name" placeholder="Full name (as in your GPS export)" aria-label="Name"><input class="in" id="np-pos" placeholder="Position" style="width:100px" aria-label="Position"><input class="in" id="np-email" type="email" placeholder="Login email (optional)" aria-label="Login email"><button class="btn pri" id="np-add">Add player</button></div>
       <p class="hint">Use exactly the same spelling as your GPS and testing exports so imports match up.</p></section>`,
@@ -84,6 +84,16 @@ export function players(ctx) {
           else if (login.has(id)) await ctx.del('player_logins', { player_id: id });
           toast('Saved.'); await ctx.reload();
         }));
+        f('photo').addEventListener('change', async (e) => {
+          const file = e.target.files[0]; if (!file) return;
+          try {
+            const ext = (file.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg').replace('svg+xml', 'svg');
+            const path = `players/${p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}.${ext}`;
+            await ctx.store.uploadMedia(path, file, file.type);
+            await ctx.save('players', [{ id, name: p.name, photo: `${path}?v=${Date.now()}` }]);
+            toast('Photo updated.'); await ctx.reload();
+          } catch (err) { toast(err.message, true); }
+        });
         tr.querySelector('[data-act=view]').addEventListener('click', () => ctx.viewAs(id));
         tr.querySelector('[data-act=del]').addEventListener('click', (e) => {
           if (!confirm(`Delete ${p.name} and ALL their GPS, testing, gym and nutrition data from this app? This cannot be undone. (To just hide them, untick Active instead.)`)) return;
@@ -101,16 +111,23 @@ export function importer(ctx) {
   const counts = p && {
     gps: p.gps.filter((g) => g.kind === 'train').length, match: p.gps.filter((g) => g.kind === 'match').length + ' rows / ' + p.matches.length + ' matches',
     gym: p.gym.length, tests: p.tests.length, body: p.body.length, nutrition: p.nutrition.length, schedule: p.schedule.length, numbers: Object.keys(p.numbers).length,
+    library: `${p.library.filter((g) => !g.name).length} squad + ${p.library.filter((g) => g.name).length} individual`,
+    photos: `${Object.keys(p.photos).length} player photos, ${Object.keys(p.logos).length} badges${st.files ? '' : ' (needs the photos file too)'}`,
   };
   const known = new Set(ctx.ix.players.map((x) => x.name.toLowerCase()));
   const newNames = p ? [...p.names].filter((n) => !known.has(n.toLowerCase())).sort() : [];
   return {
     html: `<section class="card"><h3>Import from the Sport Science & Medical dashboard</h3>
       <ol class="steps"><li>In the dashboard, open the export screen (add <code>#export-standalone</code> to the end of the dashboard’s address) and press <b>1. Download data</b>.</li>
-      <li>Choose that <code>ssm-export-data-….json</code> file below.</li><li>Tick what to bring across and press Import. Re-importing is safe – existing rows are updated, not duplicated.</li></ol>
-      <div class="safe"><b>Medical data is never imported.</b> Only GPS, match GPS, gym plans, testing, skinfolds, food preferences, supplements, schedules and squad numbers are read. Injuries, availability, rehab, readiness and medical notes are ignored.</div>
-      <label class="file btn pri">Choose export file<input type="file" id="imp-file" accept=".json,application/json"></label> ${st.fileName ? `<span class="muted">${esc(st.fileName)}</span>` : ''}
+      <li>Choose that <code>ssm-export-data-….json</code> file below.</li>
+      <li><b>For photos:</b> also press <b>2. Download photos</b> in the dashboard and choose that <code>ssm-export-files-….json</code> file in the second box.</li>
+      <li>Tick what to bring across and press Import. Re-importing is safe – existing rows are updated, not duplicated.</li></ol>
+      <div class="safe"><b>Medical data is never imported.</b> Only GPS, match GPS, gym programmes, testing, skinfolds, food preferences, supplements, schedules, squad numbers, player photos and opponent badges are read. Injuries, availability, rehab, readiness and medical notes are ignored, and no other images are uploaded.</div>
+      <div class="row wrap"><label class="file btn pri">1. Choose data file<input type="file" id="imp-file" accept=".json,application/json"></label> ${st.fileName ? `<span class="muted">${esc(st.fileName)}</span>` : ''}
+      <label class="file btn">2. Choose photos file (optional)<input type="file" id="imp-files" accept=".json,application/json"></label> ${st.filesName ? `<span class="muted">${esc(st.filesName)}</span>` : ''}</div>
     </section>
+    <section class="card"><h3>Club crest & header photo</h3><p class="hint">Shown on the login screen and at the top of every page. The header photo is also brought across automatically from the dashboard photos file.</p>
+      <div class="row wrap"><label class="file btn">Upload crest<input type="file" id="br-crest" accept="image/*"></label><label class="file btn">Upload header photo<input type="file" id="br-hero" accept="image/*"></label></div></section>
     ${p ? `<section class="card"><h3>What will be imported</h3>
       <p class="hint">${p.ignored} records in the file were skipped because they are not on the allow-list.</p>
       <div class="checks">${IMPORT_GROUPS.map((g) => `<label class="ck"><input type="checkbox" data-g="${g.k}"${(st.groups || IMPORT_GROUPS.map((x) => x.k)).includes(g.k) ? ' checked' : ''}><span><b>${esc(g.label)}</b><small>${esc(String(counts[g.k]))} found · from <code>${esc(g.from)}</code></small></span></label>`).join('')}</div>
@@ -122,6 +139,22 @@ export function importer(ctx) {
         try { st.parsed = readDashboardExport(JSON.parse(await f.text())); st.fileName = f.name; ctx.rerender(); }
         catch (err) { toast(err.message || 'Could not read that file.', true); }
       });
+      $('#imp-files', root).addEventListener('change', async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        try { st.files = readFilesExport(JSON.parse(await f.text())); st.filesName = f.name; ctx.rerender(); }
+        catch (err) { toast(err.message || 'Could not read that file.', true); }
+      });
+      for (const [id, name] of [['#br-crest', 'crest'], ['#br-hero', 'hero']]) {
+        $(id, root).addEventListener('change', async (e) => {
+          const f = e.target.files[0]; if (!f) return;
+          try {
+            const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace('svg+xml', 'svg');
+            for (const old of await ctx.store.listMedia('branding')) if (old.split('/').pop().startsWith(name + '.')) await ctx.store.removeMedia(old);
+            await ctx.store.uploadMedia(`branding/${name}.${ext}`, f, f.type);
+            toast(name === 'crest' ? 'Crest updated.' : 'Header photo updated.'); await ctx.reload();
+          } catch (err) { toast(err.message, true); }
+        });
+      }
       $('#imp-go', root)?.addEventListener('click', (e) => busy(e.target, async () => {
         const groups = $$('[data-g]', root).filter((c) => c.checked).map((c) => c.dataset.g);
         st.groups = groups;
@@ -135,7 +168,24 @@ export function importer(ctx) {
           await ctx.save(t, plan[t]);
           done.push(`${plan[t].length} ${t.replace('_', ' ')}`);
         }
-        st.parsed = null; st.fileName = null;
+        for (const id of plan.removeGym) await ctx.del('gym_programmes', { id });
+        if (plan.removeGym.length) done.push(`${plan.removeGym.length} deleted programme${plan.removeGym.length === 1 ? '' : 's'} removed`);
+        if (groups.includes('photos') && st.files) {
+          const ids = new Map([...ctx.cache.players, ...plan.players].map((x) => [x.name.toLowerCase(), x]));
+          const items = photoPlan(st.parsed, st.files);
+          const stamp = Date.now();
+          const photoRows = [];
+          let n = 0;
+          for (const it of items) {
+            msg.textContent = `Uploading images (${++n}/${items.length})…`;
+            const f = st.files.get(it.id);
+            await ctx.store.uploadMedia(it.path, b64ToBlob(f.b64, f.type), f.type);
+            if (it.kind === 'player' && ids.has(it.name.toLowerCase())) { const pl = ids.get(it.name.toLowerCase()); photoRows.push({ id: pl.id, name: pl.name, photo: `${it.path}?v=${stamp}` }); }
+          }
+          if (photoRows.length) await ctx.save('players', photoRows);
+          if (items.length) done.push(`${items.length} images`);
+        }
+        st.parsed = null; st.fileName = null; st.files = null; st.filesName = null;
         toast(done.length ? `Imported: ${done.join(', ')}.` : 'Nothing to import.');
         await ctx.reload();
       }));

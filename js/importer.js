@@ -11,14 +11,54 @@ import { toISODate, slug, addDays, num } from './util.js';
 export const IMPORT_GROUPS = [
   { k: 'gps', label: 'Training GPS', from: 'gps_train' },
   { k: 'match', label: 'Match GPS & results', from: 'gps_match' },
-  { k: 'gym', label: 'Gym programmes', from: 'gym_plans' },
+  { k: 'library', label: 'Gym library – squad & individual programmes', from: 'gym_prog' },
+  { k: 'gym', label: 'Dated gym plans (per player, by day)', from: 'gym_plans' },
   { k: 'tests', label: 'Testing (CMJ, 2km TT, ISO, body weight…)', from: 'tests' },
   { k: 'body', label: 'Skinfolds / body composition', from: 'skinfolds' },
   { k: 'nutrition', label: 'Food preferences & supplements', from: 'nut_diet, nut_supp' },
   { k: 'schedule', label: 'Weekly schedules', from: 'wk_sched' },
   { k: 'numbers', label: 'Squad numbers', from: 'squad' },
+  { k: 'photos', label: 'Player photos & opponent badges', from: 'squad/photos, opp_logos + the photos file' },
 ];
-const ALLOWED = new Set(['gps_train', 'gps_match', 'gym_plans', 'tests', 'skinfolds', 'nut_diet', 'nut_supp', 'nut_cfg', 'wk_sched', 'squad']);
+const ALLOWED = new Set(['gps_train', 'gps_match', 'gym_plans', 'gym_prog', 'tests', 'skinfolds', 'nut_diet', 'nut_supp', 'nut_cfg', 'wk_sched', 'squad', 'opp_logos']);
+
+// The dashboard's photo used behind its headers.
+export const HERO_BLOB = 'f3fccab6d33630fd6250edd7dfab6b94';
+
+// Reads "2. Download photos and files" → Map(id → {type, b64}). Nothing is
+// uploaded from it unless the data file says it's a player photo, an
+// opponent badge or the header photo (see photoPlan).
+export function readFilesExport(json) {
+  const list = json && (json.blobs || json.files || json.assets);
+  if (!list || typeof list !== 'object') throw new Error('This is not the dashboard’s photos file (ssm-export-files-….json).');
+  const entries = Array.isArray(list) ? list.map((b) => [b && (b.id || b.hash || b.key), b]) : Object.entries(list);
+  const out = new Map();
+  for (const [id, b] of entries) {
+    if (!id || !b) continue;
+    let type = '', b64 = '';
+    const raw = typeof b === 'string' ? b : b.b64 || b.base64 || b.data || b.dataUrl || b.url || '';
+    const m = /^data:([^;,]+);base64,(.*)$/s.exec(raw);
+    if (m) { type = m[1]; b64 = m[2]; } else { b64 = raw; type = (typeof b === 'object' && (b.type || b.mime || b.contentType)) || ''; }
+    if (b64) out.set(String(id), { type, b64 });
+  }
+  if (!out.size) throw new Error('No photos found in that file.');
+  return out;
+}
+export function b64ToBlob(b64, type) {
+  const bin = atob(b64); const a = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+  return new Blob([a], { type });
+}
+const IMG_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg' };
+// Which blobs to upload, and where. Only images, only allow-listed ids.
+export function photoPlan(parsed, files) {
+  const out = [];
+  const add = (id, path, kind, name) => { const f = files.get(id); if (f && IMG_EXT[f.type]) out.push({ id, path: `${path}.${IMG_EXT[f.type]}`, kind, name, type: f.type }); };
+  for (const [name, id] of Object.entries(parsed.photos)) add(id, `players/${slug(name)}`, 'player', name);
+  for (const [name, id] of Object.entries(parsed.logos)) add(id, `logos/${slug(name)}`, 'logo', name);
+  add(HERO_BLOB, 'branding/hero', 'hero', 'Header photo');
+  return out;
+}
 
 const cleanName = (n) => String(n || '').replace(/\s+/g, ' ').trim();
 
@@ -33,7 +73,28 @@ export function readDashboardExport(json) {
     if (!ALLOWED.has(c)) { ignored++; continue; } // never touch anything else
     (coll[c] ||= []).push({ id: rest.join('/'), data: d.data || {} });
   }
-  const out = { names: new Set(), gps: [], matches: [], gym: [], tests: [], body: [], nutrition: [], schedule: [], numbers: {}, ignored };
+  const out = { names: new Set(), gps: [], matches: [], gym: [], library: [], librarySrcs: [], tests: [], body: [], nutrition: [], schedule: [], numbers: {}, photos: {}, logos: {}, ignored };
+
+  // ---- Gym library: programme templates; `player` set = individual ----
+  for (const { id, data } of coll.gym_prog || []) {
+    if (id.startsWith('_') || !data) continue;
+    out.librarySrcs.push(`dash:gym_prog/${id}`);
+    if (data.deleted || !Array.isArray(data.blocks)) continue;
+    const exOf = (e) => {
+      const hold = e.hold ? `${e.hold}s hold` : '';
+      return { n: String(e.n || '').trim(), s: e.sets || '', r: [e.reps, hold].filter(Boolean).join(' · '), l: e.load || '', note: [e.note, e.rest && `Rest ${e.rest}`].filter(Boolean).join(' · ') };
+    };
+    const days = data.blocks.map((b) => ({ label: b.title || data.name || 'Session', focus: data.focus || '', note: '', ex: (b.ex || []).map(exOf).filter((e) => e.n) })).filter((d) => d.ex.length);
+    if (!days.length) continue;
+    const player = cleanName(data.player);
+    if (player) out.names.add(player);
+    out.library.push({ src: `dash:gym_prog/${id}`, name: player || null, title: String(data.name || 'Programme').trim(), kind: data.kind === 'activation' ? 'activation' : 'gym', notes: data.notes || '', days });
+  }
+
+  // ---- Photos and opponent badges (ids of files in the photos export) ----
+  const photoDoc = (coll.squad || []).find((d) => d.id === 'photos')?.data || {};
+  for (const [n, id] of Object.entries(photoDoc)) if (/^[0-9a-f]{32}$/.test(String(id))) out.photos[cleanName(n)] = id;
+  for (const { data } of coll.opp_logos || []) if (data?.name && /^[0-9a-f]{32}$/.test(String(data.id))) out.logos[String(data.name).trim()] = data.id;
 
   // ---- GPS (training + match): one doc per day, raw Catapult rows ----
   for (const [c, kind] of [['gps_train', 'train'], ['gps_match', 'match']]) {
@@ -175,8 +236,15 @@ export function planImport(parsed, cache, groups) {
     return byName.get(k).id;
   };
   const srcId = (table, src) => cache[table].find((r) => r.src === src)?.id;
-  const plan = { players: [], gps: [], matches: [], gym_programmes: [], tests: [], nutrition: [], schedule: [] };
+  const plan = { players: [], gps: [], matches: [], gym_programmes: [], tests: [], nutrition: [], schedule: [], removeGym: [] };
   const on = (k) => groups.includes(k);
+
+  if (on('library')) {
+    plan.gym_programmes.push(...parsed.library.map((g) => ({ id: srcId('gym_programmes', g.src), src: g.src, player_id: g.name ? pid(g.name) : null, title: g.title, kind: g.kind, start_date: null, notes: g.notes, days: g.days, updated_at: new Date().toISOString() })));
+    // programmes deleted in the dashboard → remove here too
+    const live = new Set(parsed.library.map((g) => g.src));
+    if (parsed.librarySrcs.length) plan.removeGym = cache.gym_programmes.filter((g) => String(g.src || '').startsWith('dash:gym_prog/') && !live.has(g.src)).map((g) => g.id);
+  }
 
   if (on('gps')) plan.gps.push(...parsed.gps.filter((g) => g.kind === 'train').map((g) => ({ player_id: pid(g.name), date: g.date, kind: g.kind, md: g.md, title: g.title, metrics: g.metrics })));
   if (on('match')) {

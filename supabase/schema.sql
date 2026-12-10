@@ -199,6 +199,24 @@ drop policy if exists own_or_squad_read on public.reports;
 create policy own_or_squad_read on public.reports for select to authenticated
   using (player_id = public.my_player_id() or (player_id is null and public.is_member()));
 
+-- ---------- Images + gym library (update 2) ---------------------------
+alter table public.players add column if not exists photo text;
+alter table public.gym_programmes add column if not exists kind text not null default 'gym';
+insert into storage.buckets (id, name, public) values ('media', 'media', true)
+on conflict (id) do update set public = true;
+drop policy if exists "media staff insert" on storage.objects;
+create policy "media staff insert" on storage.objects for insert to authenticated
+  with check (bucket_id = 'media' and public.is_staff());
+drop policy if exists "media staff update" on storage.objects;
+create policy "media staff update" on storage.objects for update to authenticated
+  using (bucket_id = 'media' and public.is_staff()) with check (bucket_id = 'media' and public.is_staff());
+drop policy if exists "media staff delete" on storage.objects;
+create policy "media staff delete" on storage.objects for delete to authenticated
+  using (bucket_id = 'media' and public.is_staff());
+drop policy if exists "media member list" on storage.objects;
+create policy "media member list" on storage.objects for select to authenticated
+  using (bucket_id = 'media' and public.is_member());
+
 -- ---------- First staff member ----------------------------------------
 -- Replace the email below with the one YOU will log in with, then run
 -- this line (only needed once; add more staff from the app afterwards).

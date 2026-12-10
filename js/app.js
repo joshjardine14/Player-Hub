@@ -14,8 +14,13 @@ document.title = CONFIG.clubName || 'Player Hub';
 
 function shell(inner) { app.innerHTML = inner; }
 
+function avatar(p, cls = '') {
+  return p?.photo ? `<img class="av ${cls}" src="${esc(S.ix.img(p.photo))}" alt="">` : `<span class="av ${cls}">${esc(initials(p?.name))}</span>`;
+}
+
 function brand() {
-  return `<div class="brand">${CONFIG.logoUrl ? `<img class="crest" src="${esc(CONFIG.logoUrl)}" alt="">` : '<span class="crest-ph" aria-hidden="true"></span>'}<div><span class="kicker">${esc(CONFIG.clubTagline || 'Performance')}</span><h1>${esc(CONFIG.clubName || 'Player Hub')}</h1></div></div>`;
+  const crest = (S.ix?.brand?.crest && S.ix.img(S.ix.brand.crest)) || CONFIG.logoUrl;
+  return `<div class="brand">${crest ? `<img class="crest" src="${esc(crest)}" alt="">` : '<span class="crest-ph" aria-hidden="true"></span>'}<div><span class="kicker">${esc(CONFIG.clubTagline || 'Performance')}</span><h1>${esc(CONFIG.clubName || 'Player Hub')}</h1></div></div>`;
 }
 
 // ---------------------------------------------------------------- auth screens
@@ -78,7 +83,16 @@ async function load() {
   S.cache = Object.fromEntries(TABLES.map((t) => [t, []]));
   want.forEach((t, i) => { S.cache[t] = res[i]; });
   S.ix = index(S.cache);
+  // Images: opponent badges + club branding live in the "media" bucket.
+  const [logos, branding] = await Promise.all([S.store.listMedia('logos'), S.store.listMedia('branding')]).catch(() => [[], []]);
+  const base = (p) => p.split('/').pop().replace(/\.[a-z0-9]+$/i, '');
+  S.ix.img = (path) => S.store.mediaUrl(path);
+  S.ix.logos = new Map(logos.map((p) => [base(p), p]));
+  S.ix.brand = Object.fromEntries(branding.map((p) => [base(p), p]));
 }
+
+// The signed-in player can only ever see themself; only staff can switch.
+function lockPid() { if (!S.me?.staff) S.pid = S.me?.player_id || null; }
 
 // ---------------------------------------------------------------- main UI
 function tabs() { return S.mode === 'staff' ? STAFF_TABS : PLAYER_TABS; }
@@ -101,14 +115,16 @@ function setTab(tab, mode = S.mode) {
 
 function header() {
   const me = S.ix.pById.get(S.pid);
-  const staffBar = S.me.staff ? `<div class="modes"><button class="mode${S.mode === 'staff' ? ' on' : ''}" data-mode="staff">Staff hub</button><button class="mode${S.mode === 'player' ? ' on' : ''}" data-mode="player">Player view</button>${S.mode === 'player' ? `<select class="pv" id="pvsel" aria-label="Viewing player">${S.ix.players.map((p) => `<option value="${esc(p.id)}"${p.id === S.pid ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}</div>` : '';
-  return `<header class="band"><div class="wrap bandin">${brand()}
-    <div class="who">${S.store.mode === 'demo' ? '<span class="demo-b sm">Demo</span>' : ''}${!S.me.staff && me ? `<span class="av sm">${esc(initials(me.name))}</span>` : ''}<span class="em">${esc(S.me.staff ? 'Staff' : me?.name || '')}</span><button class="lnk light" id="so">Log out</button></div></div>
+  const staffBar = S.me.staff ? `<div class="modes"><button class="mode${S.mode === 'staff' ? ' on' : ''}" data-mode="staff">Staff hub</button><button class="mode${S.mode === 'player' ? ' on' : ''}" data-mode="player">Preview as player</button>${S.mode === 'player' ? `<select class="pv" id="pvsel" aria-label="Previewing player">${S.ix.players.map((p) => `<option value="${esc(p.id)}"${p.id === S.pid ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select><span class="pvnote">Only staff see this switcher</span>` : ''}</div>` : '';
+  const hero = S.ix.brand?.hero ? ` style="--hero:url('${esc(S.ix.img(S.ix.brand.hero))}')"` : '';
+  return `<header class="band${hero ? ' hasimg' : ''}"${hero}><div class="wrap bandin">${brand()}
+    <div class="who">${S.store.mode === 'demo' ? '<span class="demo-b sm">Demo</span>' : ''}${!S.me.staff && me ? avatar(me, 'sm') : ''}<span class="em">${esc(S.me.staff ? 'Staff' : me?.name || '')}</span><button class="lnk light" id="so">Log out</button></div></div>
     <div class="wrap">${staffBar}<nav class="tabs" aria-label="Sections">${tabs().map(([k, l]) => `<button class="tab" data-tab="${k}"${k === S.tab ? ' aria-current="page"' : ''}>${esc(l)}</button>`).join('')}</nav></div></header>
     <main class="wrap" id="main"></main>`;
 }
 
 function ctx() {
+  lockPid();
   const key = `${S.mode}:${S.tab}`;
   S.tabState[key] ||= {};
   return {
@@ -117,7 +133,7 @@ function ctx() {
     reload: async () => { await load(); if (!S.ix.pById.has(S.pid)) S.pid = S.ix.players[0]?.id || null; render(); },
     save: (t, rows) => S.store.upsert(t, rows),
     del: (t, match) => S.store.remove(t, match),
-    viewAs: (pid) => { S.pid = pid; setTab('home', 'player'); },
+    viewAs: (pid) => { if (!S.me.staff) return; S.pid = pid; setTab('home', 'player'); },
   };
 }
 
@@ -143,7 +159,7 @@ function render() {
   $('#so').addEventListener('click', signOut);
   app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
   app.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.mode === 'staff' ? 'overview' : 'home', b.dataset.mode)));
-  $('#pvsel')?.addEventListener('change', (e) => { S.pid = e.target.value; S.tabState = Object.fromEntries(Object.entries(S.tabState).filter(([k]) => k.startsWith('staff:'))); render(); });
+  $('#pvsel')?.addEventListener('change', (e) => { if (!S.me.staff) return; S.pid = e.target.value; S.tabState = Object.fromEntries(Object.entries(S.tabState).filter(([k]) => k.startsWith('staff:'))); render(); });
   const main = $('#main');
   // Shared click handling for player views: tab links, list selection, metric chips.
   main.addEventListener('click', (e) => {
@@ -177,6 +193,7 @@ async function start() {
     S.mode = S.me.staff ? 'staff' : 'player';
     S.tab = S.me.staff ? 'overview' : 'home';
     S.pid = S.me.player_id || S.ix.players.find((p) => p.active !== false)?.id || null;
+    lockPid();
     readHash();
     render();
   } catch (e) {

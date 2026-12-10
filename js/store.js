@@ -81,6 +81,22 @@ class LiveStore {
     }
     return saved;
   }
+  // ---- images (Supabase Storage bucket "media") ----
+  mediaUrl(path) {
+    if (!path) return '';
+    const [p, q] = String(path).split('?');
+    return `${CONFIG.supabaseUrl}/storage/v1/object/public/media/${p}${q ? '?' + q : ''}`;
+  }
+  async uploadMedia(path, blob, contentType) {
+    const { error } = await this.sb.storage.from('media').upload(path, blob, { upsert: true, contentType: contentType || blob.type, cacheControl: '300' });
+    if (error) throw new Error(/row-level|not allowed|bucket/i.test(error.message) ? 'Image upload was refused – run supabase/update-2-images-and-gym.sql in the Supabase SQL Editor.' : error.message);
+    return path;
+  }
+  async listMedia(folder) {
+    const { data, error } = await this.sb.storage.from('media').list(folder, { limit: 1000 });
+    return error ? [] : data.map((f) => `${folder}/${f.name}`);
+  }
+  async removeMedia(path) { await this.sb.storage.from('media').remove([path]); }
   async remove(table, match) {
     let q = this.sb.from(table).delete();
     for (const [k, v] of Object.entries(match)) q = v === null ? q.is(k, null) : q.eq(k, v);
@@ -133,6 +149,15 @@ class DemoStore {
     this.save();
     return saved;
   }
+  // images kept as data URLs in the demo (browser storage only)
+  mediaUrl(path) { return path ? this.db.media?.[String(path).split('?')[0]] || '' : ''; }
+  async uploadMedia(path, blob) {
+    if (!this.as?.staff) throw new Error('Only staff can upload.');
+    const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+    (this.db.media ||= {})[path] = url; this.save(); return path;
+  }
+  async listMedia(folder) { return Object.keys(this.db.media || {}).filter((k) => k.startsWith(folder + '/')); }
+  async removeMedia(path) { delete this.db.media?.[path]; this.save(); }
   async remove(table, match) {
     if (!this.as?.staff) throw new Error('Only staff can delete.');
     const list = this.db[table] || [];

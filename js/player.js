@@ -11,6 +11,14 @@ export const PLAYER_TABS = [
 const tile = (m, v, cmp, cmpLabel) => `<div class="tile"><span>${esc(MET[m].label)}</span><b>${fmt(v, MET[m].dp)}<small>${esc(MET[m].unit)}</small></b>${cmp !== undefined ? diffBadge(v, cmp, cmpLabel) : ''}${cmp !== undefined && cmp !== null ? `<em>${esc(cmpLabel === 'vs squad' ? 'Squad avg' : cmpLabel === 'vs team' ? 'Team avg' : 'Compare')} ${fmt(cmp, MET[m].dp)}</em>` : ''}</div>`;
 const mdTag = (md) => (md ? `<span class="md md-${esc(String(md).replace(/[^a-z0-9]/gi, '').toLowerCase())}">${esc(md)}</span>` : '');
 const empty = (msg) => `<div class="empty"><p>${esc(msg)}</p></div>`;
+const slugOf = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+export function avatar(ix, p, cls = '') {
+  return p?.photo && ix.img ? `<img class="av ${cls}" src="${esc(ix.img(p.photo))}" alt="" loading="lazy">` : `<span class="av ${cls}">${esc(initials(p?.name))}</span>`;
+}
+export function oppLogo(ix, name, cls = '') {
+  const path = ix.logos?.get(slugOf(String(name || '').replace(/\s*\((H|A)\)\s*$/, '')));
+  return path ? `<img class="badge ${cls}" src="${esc(ix.img(path))}" alt="" loading="lazy">` : '';
+}
 
 function myGps(ctx) { return ctx.ix.gps.filter((g) => g.player_id === ctx.pid); }
 function currentSchedule(ctx) {
@@ -48,7 +56,7 @@ export function home(ctx) {
   return {
     html: `
     <section class="hero">
-      <div class="av">${esc(initials(me?.name))}</div>
+      ${avatar(ctx.ix, me)}
       <div><span class="kick">${me?.number ? '#' + esc(me.number) + ' · ' : ''}${esc(me?.position || 'Player')}</span><h2>${esc(me?.name || 'Player')}</h2><span class="sub">${esc(niceLong(today()))}</span></div>
       <div class="hstats"><div><b>${fmt(thisWeek.dist)}</b><span>m this week</span></div><div><b>${fmt(thisWeek.hsr)}</b><span>HSR this week</span></div><div><b>${fmt(thisWeek.sessions)}</b><span>sessions</span></div></div>
     </section>
@@ -156,9 +164,9 @@ export function matches(ctx) {
   const res = (r) => (r ? `<span class="res res-${esc(r)}">${esc(r)}</span>` : '');
   return {
     html: `<div class="split">
-      <aside class="list">${list.map(({ date, m: x }) => `<button class="li${x === m ? ' on' : ''}" data-sel="${esc(date)}"><b>${esc(nice(date))}</b><span>${esc(x.opponent)}</span>${res(x.result)}<i>${esc(x.score || '')}</i></button>`).join('')}</aside>
+      <aside class="list">${list.map(({ date, m: x }) => `<button class="li${x === m ? ' on' : ''}" data-sel="${esc(date)}"><b>${esc(nice(date))}</b><span>${oppLogo(ctx.ix, x.opponent, 'xs')}${esc(x.opponent)}</span>${res(x.result)}<i>${esc(x.score || '')}</i></button>`).join('')}</aside>
       <div class="col">
-        <section class="card mhead"><span class="kick">${esc(m.competition || 'Match')}${m.venue ? ' · ' + esc(m.venue) : ''} · ${esc(niceLong(sel.date))}</span><h2>${esc(m.opponent)} ${m.score ? `<span class="score">${esc(m.score)}</span>` : ''} ${res(m.result)}</h2></section>
+        <section class="card mhead">${oppLogo(ctx.ix, m.opponent, 'lg')}<span class="kick">${esc(m.competition || 'Match')}${m.venue ? ' · ' + esc(m.venue) : ''} · ${esc(niceLong(sel.date))}</span><h2>${esc(m.opponent)} ${m.score ? `<span class="score">${esc(m.score)}</span>` : ''} ${res(m.result)}</h2></section>
         <section class="card"><div class="ch"><h3>Your match</h3><span>Team average = players with 60+ minutes</span></div>
           ${mine ? `<div class="tiles">${['dur', ...KEY_METRICS, 'mpm'].map((k) => tile(k, mine.metrics[k], ta[k], 'vs team')).join('')}</div>` : empty('You have no GPS data for this match.')}
         </section>
@@ -172,14 +180,26 @@ export function matches(ctx) {
 }
 
 // ------------------------------------------------------------ Gym
+const isLib = (p) => String(p.src || '').startsWith('dash:gym_prog/') || (p.days || []).every((d) => !d.date);
+const exCount = (p) => (p.days || []).reduce((s, d) => s + (d.ex || []).length, 0);
+function libCard(p, open) {
+  return `<details class="card gym lib"${open ? ' open' : ''}><summary><div><span class="kick">${p.player_id ? 'Your programme' : 'Squad'} · ${p.kind === 'activation' ? 'Activation' : 'Gym'}</span><h3>${esc(p.title)}</h3></div><span class="cnt">${exCount(p)} exercise${exCount(p) === 1 ? '' : 's'}</span></summary>
+    ${p.notes ? `<p class="note">${esc(p.notes)}</p>` : ''}
+    <div class="gdays">${(p.days || []).map((d) => `<div class="gday"><header><b>${esc(d.label || 'Session')}</b>${d.focus ? `<span class="focus">${esc(d.focus)}</span>` : ''}</header>${exTable(d)}</div>`).join('')}</div></details>`;
+}
 export function gym(ctx) {
-  const progs = ctx.cache.gym_programmes.filter((g) => g.player_id === ctx.pid || g.player_id == null)
+  const all = ctx.cache.gym_programmes.filter((g) => g.player_id === ctx.pid || g.player_id == null);
+  if (!all.length) return { html: empty('No gym programme has been set for you yet.') };
+  const lib = all.filter(isLib);
+  const progs = all.filter((p) => !isLib(p))
     .sort((a, b) => (a.player_id == null) - (b.player_id == null) || String(b.start_date || '').localeCompare(String(a.start_date || '')));
-  if (!progs.length) return { html: empty('No gym programme has been set for you yet.') };
+  const mineLib = lib.filter((p) => p.player_id);
+  const squadLib = lib.filter((p) => !p.player_id).sort((a, b) => (a.kind === 'activation') - (b.kind === 'activation') || a.title.localeCompare(b.title));
   const t = today();
   const showAll = ctx.state.all;
+  const section = (title, sub, list, open) => list.length ? `<div class="ch gsec"><h3>${esc(title)}</h3><span>${esc(sub)}</span></div>${list.map((p) => libCard(p, open)).join('')}` : '';
   return {
-    html: progs.map((p) => {
+    html: section('Your programmes', 'Set just for you', mineLib, true) + progs.map((p) => {
       const dated = (p.days || []).filter((d) => d.date);
       const undated = (p.days || []).filter((d) => !d.date);
       const upcoming = dated.filter((d) => d.date >= addDays(t, -1));
@@ -190,7 +210,8 @@ export function gym(ctx) {
         <div class="gdays">${shown.map((d) => `<div class="gday${d.date === t ? ' today' : ''}"><header><b>${esc(d.label || (d.date ? niceLong(d.date) : 'Session'))}</b>${d.date === t ? '<span class="pill">Today</span>' : ''}${d.focus ? `<span class="focus">${esc(d.focus)}</span>` : ''}</header>${exTable(d)}</div>`).join('') || empty('No sessions in this programme.')}</div>
         ${!showAll && past.length && upcoming.length ? `<button class="lnk" data-act="gymall">Show ${past.length} earlier session${past.length === 1 ? '' : 's'}</button>` : ''}
       </section>`;
-    }).join(''),
+    }).join('') + section('Squad programmes', 'Tap a programme to open it', squadLib.filter((p) => p.kind !== 'activation'), false)
+      + section('Activation & prep', 'Tap to open', squadLib.filter((p) => p.kind === 'activation'), false),
     bind(root) { root.querySelector('[data-act=gymall]')?.addEventListener('click', () => { ctx.state.all = true; ctx.rerender(); }); },
   };
 }
@@ -272,7 +293,7 @@ export function squad(ctx) {
       <div class="chips">${PERIODS.map(([k, l]) => `<button class="chip" data-period="${k}" aria-pressed="${k === period}">${l}</button>`).join('')}</div>
       ${metricChips(metric, ['dist', 'hsr', 'sprint', 'acc', 'dec', 'vmax', 'pl'])}
       <p class="hint">${MET[metric].agg === 'max' ? 'Highest single value' : 'Total'} for the period · squad average ${fmt(sqAvg, MET[metric].dp)} ${esc(MET[metric].unit)}</p>
-      ${ranked.length ? `<ol class="lb">${ranked.map((x, i) => `<li class="${x.id === ctx.pid ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="nm">${esc(nameOf(ctx.ix, x.id))}</span><span class="bar"><i style="width:${Math.max(2, (x.t[metric] / max) * 100).toFixed(1)}%"></i></span><b>${fmt(x.t[metric], MET[metric].dp)}</b></li>`).join('')}</ol>` : empty('No GPS data for this period.')}
+      ${ranked.length ? `<ol class="lb">${ranked.map((x, i) => `<li class="${x.id === ctx.pid ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="nm">${avatar(ctx.ix, ctx.ix.pById.get(x.id), 'xs')}${esc(nameOf(ctx.ix, x.id))}</span><span class="bar"><i style="width:${Math.max(2, (x.t[metric] / max) * 100).toFixed(1)}%"></i></span><b>${fmt(x.t[metric], MET[metric].dp)}</b></li>`).join('')}</ol>` : empty('No GPS data for this period.')}
     </section>
     ${mds.length ? `<section class="card"><div class="ch"><h3>Squad averages by session type</h3><span>Last 28 days · you vs squad</span></div>
       <div class="tblw"><table class="tbl"><thead><tr><th>Session</th><th class="n">Sessions</th>${KEY_METRICS.map((k) => `<th class="n">${esc(MET[k].short)}</th>`).join('')}</tr></thead><tbody>
