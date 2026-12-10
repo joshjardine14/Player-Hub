@@ -1,0 +1,487 @@
+// Staff hub views. Each returns { html, bind? }. All writes go through ctx.save / ctx.del.
+import { esc, fmt, nice, niceLong, today, weekStart, addDays, DOW, parseCSV, toISODate, num, toast, $, $$ } from './util.js';
+import { METRICS, MET, COLUMN_GUESS, sessionTotals } from './metrics.js';
+import { readDashboardExport, planImport, IMPORT_GROUPS, readGpsCsv, readTestsCsv } from './importer.js';
+import { totals, nameOf } from './data.js';
+import { scheduleStrip } from './player.js';
+
+export const STAFF_TABS = [
+  ['overview', 'Overview'], ['players', 'Players'], ['import', 'Import from dashboard'], ['gps', 'GPS upload'],
+  ['gym', 'Gym programmes'], ['schedule', 'Schedule'], ['matches', 'Matches'], ['tests', 'Testing'],
+  ['nutrition', 'Nutrition'], ['reports', 'Weekly comments'], ['access', 'Staff access'],
+];
+
+const playerOptions = (ix, sel, { squad = false, blank = false } = {}) =>
+  `${blank ? '<option value="">Choose a player…</option>' : ''}${squad ? `<option value=""${!sel ? ' selected' : ''}>Whole squad</option>` : ''}${ix.players.map((p) => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}${p.active === false ? ' (inactive)' : ''}</option>`).join('')}`;
+const val = (root, sel) => $(sel, root)?.value?.trim() ?? '';
+const busy = async (btn, fn) => { if (btn) { btn.disabled = true; btn.dataset.t = btn.textContent; btn.textContent = 'Saving…'; } try { await fn(); } catch (e) { console.error(e); toast(e.message || String(e), true); } finally { if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = btn.dataset.t; } } };
+
+// ------------------------------------------------------------ Overview
+export function overview(ctx) {
+  const { cache, ix } = ctx;
+  const lastGps = ix.gps[ix.gps.length - 1];
+  const linked = new Set(cache.player_logins.map((l) => l.player_id));
+  const active = ix.players.filter((p) => p.active !== false);
+  const noLogin = active.filter((p) => !linked.has(p.id));
+  const ws = weekStart(today());
+  const hasSched = cache.schedule.some((s) => s.week_start === ws);
+  return {
+    html: `<section class="stats">
+      <div><b>${active.length}</b><span>Active players</span></div>
+      <div><b>${active.length - noLogin.length}</b><span>With app login</span></div>
+      <div><b>${fmt(new Set(ix.gps.map((g) => g.date)).size)}</b><span>GPS days</span></div>
+      <div><b>${cache.gym_programmes.length}</b><span>Gym programmes</span></div>
+      <div><b>${cache.tests.length}</b><span>Test results</span></div>
+    </section>
+    <div class="grid2">
+      <section class="card"><h3>To do</h3><ul class="todo">
+        <li class="${lastGps ? 'ok' : ''}">Latest GPS: ${lastGps ? `<b>${esc(niceLong(lastGps.date))}</b>` : 'none yet'} – <button class="lnk" data-nav="gps">upload</button> or <button class="lnk" data-nav="import">import from dashboard</button></li>
+        <li class="${hasSched ? 'ok' : ''}">This week's schedule: ${hasSched ? 'published' : '<b>not published</b>'} – <button class="lnk" data-nav="schedule">edit</button></li>
+        <li class="${noLogin.length ? '' : 'ok'}">${noLogin.length ? `<b>${noLogin.length}</b> players have no login email yet` : 'Every active player has a login email'} – <button class="lnk" data-nav="players">manage</button></li>
+      </ul></section>
+      <section class="card"><h3>See what a player sees</h3><p class="hint">Opens the player app exactly as that player sees it.</p>
+        <div class="row"><select id="pv">${playerOptions(ix, null, { blank: true })}</select><button class="btn pri" id="pvgo">Open player view</button></div></section>
+    </div>
+    <section class="card"><h3>This week</h3>${scheduleStrip(cache.schedule.find((s) => s.week_start === ws))}</section>`,
+    bind(root) { $('#pvgo', root).addEventListener('click', () => { const id = val(root, '#pv'); if (id) ctx.viewAs(id); else toast('Choose a player first.', true); }); },
+  };
+}
+
+// ------------------------------------------------------------ Players
+export function players(ctx) {
+  const { cache, ix } = ctx;
+  const login = new Map(cache.player_logins.map((l) => [l.player_id, l.email]));
+  const row = (p) => `<tr data-id="${esc(p.id)}"><td><input class="in" data-f="number" type="number" value="${esc(p.number ?? '')}" aria-label="Squad number" style="width:64px"></td>
+    <td><input class="in" data-f="name" value="${esc(p.name)}" aria-label="Name"></td>
+    <td><input class="in" data-f="position" value="${esc(p.position ?? '')}" aria-label="Position" style="width:80px"></td>
+    <td><input class="in" data-f="email" type="email" value="${esc(login.get(p.id) || '')}" placeholder="login email" aria-label="Login email"></td>
+    <td><label class="tg"><input type="checkbox" data-f="active"${p.active !== false ? ' checked' : ''}> Active</label></td>
+    <td class="acts"><button class="btn sm" data-act="save">Save</button><button class="btn sm" data-act="view">View</button><button class="btn sm warn" data-act="del" aria-label="Delete ${esc(p.name)}">Delete</button></td></tr>`;
+  return {
+    html: `<section class="card"><div class="ch"><h3>Squad</h3><span>${ix.players.length} players</span></div>
+      <p class="hint">A player logs in with the <b>login email</b> you set here. They create their own password the first time (“Create account” on the login screen). Until you add their email, they can’t see anything.</p>
+      <div class="tblw"><table class="tbl edit"><thead><tr><th>No.</th><th>Name</th><th>Pos.</th><th>Login email</th><th></th><th></th></tr></thead><tbody>${ix.players.map(row).join('')}</tbody></table></div>
+      <h4>Add a player</h4>
+      <div class="row wrap"><input class="in" id="np-num" type="number" placeholder="No." style="width:70px" aria-label="Number"><input class="in" id="np-name" placeholder="Full name (as in your GPS export)" aria-label="Name"><input class="in" id="np-pos" placeholder="Position" style="width:100px" aria-label="Position"><input class="in" id="np-email" type="email" placeholder="Login email (optional)" aria-label="Login email"><button class="btn pri" id="np-add">Add player</button></div>
+      <p class="hint">Use exactly the same spelling as your GPS and testing exports so imports match up.</p></section>`,
+    bind(root) {
+      $('#np-add', root).addEventListener('click', (e) => busy(e.target, async () => {
+        const name = val(root, '#np-name'); if (!name) throw new Error('Enter a name.');
+        if (ix.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new Error('A player with that name already exists.');
+        const [p] = await ctx.save('players', [{ name, number: num(val(root, '#np-num')), position: val(root, '#np-pos') || null, active: true }]);
+        const email = val(root, '#np-email').toLowerCase();
+        if (email) await ctx.save('player_logins', [{ player_id: p.id, email }]);
+        toast(`${name} added.`); await ctx.reload();
+      }));
+      $$('tr[data-id]', root).forEach((tr) => {
+        const id = tr.dataset.id; const p = ix.pById.get(id);
+        const f = (k) => tr.querySelector(`[data-f=${k}]`);
+        tr.querySelector('[data-act=save]').addEventListener('click', (e) => busy(e.target, async () => {
+          const name = f('name').value.trim(); if (!name) throw new Error('Name cannot be empty.');
+          await ctx.save('players', [{ id, name, number: num(f('number').value), position: f('position').value.trim() || null, active: f('active').checked }]);
+          const email = f('email').value.trim().toLowerCase();
+          if (email) await ctx.save('player_logins', [{ player_id: id, email }]);
+          else if (login.has(id)) await ctx.del('player_logins', { player_id: id });
+          toast('Saved.'); await ctx.reload();
+        }));
+        tr.querySelector('[data-act=view]').addEventListener('click', () => ctx.viewAs(id));
+        tr.querySelector('[data-act=del]').addEventListener('click', (e) => {
+          if (!confirm(`Delete ${p.name} and ALL their GPS, testing, gym and nutrition data from this app? This cannot be undone. (To just hide them, untick Active instead.)`)) return;
+          busy(e.target, async () => { await ctx.del('players', { id }); toast('Deleted.'); await ctx.reload(); });
+        });
+      });
+    },
+  };
+}
+
+// ------------------------------------------------------------ Import from the dashboard
+export function importer(ctx) {
+  const st = ctx.state;
+  const p = st.parsed;
+  const counts = p && {
+    gps: p.gps.filter((g) => g.kind === 'train').length, match: p.gps.filter((g) => g.kind === 'match').length + ' rows / ' + p.matches.length + ' matches',
+    gym: p.gym.length, tests: p.tests.length, body: p.body.length, nutrition: p.nutrition.length, schedule: p.schedule.length, numbers: Object.keys(p.numbers).length,
+  };
+  const known = new Set(ctx.ix.players.map((x) => x.name.toLowerCase()));
+  const newNames = p ? [...p.names].filter((n) => !known.has(n.toLowerCase())).sort() : [];
+  return {
+    html: `<section class="card"><h3>Import from the Sport Science & Medical dashboard</h3>
+      <ol class="steps"><li>In the dashboard, open the export screen (add <code>#export-standalone</code> to the end of the dashboard’s address) and press <b>1. Download data</b>.</li>
+      <li>Choose that <code>ssm-export-data-….json</code> file below.</li><li>Tick what to bring across and press Import. Re-importing is safe – existing rows are updated, not duplicated.</li></ol>
+      <div class="safe"><b>Medical data is never imported.</b> Only GPS, match GPS, gym plans, testing, skinfolds, food preferences, supplements, schedules and squad numbers are read. Injuries, availability, rehab, readiness and medical notes are ignored.</div>
+      <label class="file btn pri">Choose export file<input type="file" id="imp-file" accept=".json,application/json"></label> ${st.fileName ? `<span class="muted">${esc(st.fileName)}</span>` : ''}
+    </section>
+    ${p ? `<section class="card"><h3>What will be imported</h3>
+      <p class="hint">${p.ignored} records in the file were skipped because they are not on the allow-list.</p>
+      <div class="checks">${IMPORT_GROUPS.map((g) => `<label class="ck"><input type="checkbox" data-g="${g.k}"${(st.groups || IMPORT_GROUPS.map((x) => x.k)).includes(g.k) ? ' checked' : ''}><span><b>${esc(g.label)}</b><small>${esc(String(counts[g.k]))} found · from <code>${esc(g.from)}</code></small></span></label>`).join('')}</div>
+      ${newNames.length ? `<p class="warnbox"><b>${newNames.length} new player${newNames.length === 1 ? '' : 's'} will be created:</b> ${newNames.map(esc).join(', ')}.<br><small>If any of these are the same person as an existing player with a different spelling, rename the existing player on the Players tab first so they match.</small></p>` : ''}
+      <button class="btn pri" id="imp-go">Import now</button> <span id="imp-msg" class="muted" role="status"></span></section>` : ''}`,
+    bind(root) {
+      $('#imp-file', root).addEventListener('change', async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        try { st.parsed = readDashboardExport(JSON.parse(await f.text())); st.fileName = f.name; ctx.rerender(); }
+        catch (err) { toast(err.message || 'Could not read that file.', true); }
+      });
+      $('#imp-go', root)?.addEventListener('click', (e) => busy(e.target, async () => {
+        const groups = $$('[data-g]', root).filter((c) => c.checked).map((c) => c.dataset.g);
+        st.groups = groups;
+        const plan = planImport(st.parsed, ctx.cache, groups);
+        const msg = $('#imp-msg', root);
+        const order = ['players', 'gps', 'matches', 'gym_programmes', 'tests', 'nutrition', 'schedule'];
+        const done = [];
+        for (const t of order) {
+          if (!plan[t].length) continue;
+          msg.textContent = `Saving ${t.replace('_', ' ')} (${plan[t].length})…`;
+          await ctx.save(t, plan[t]);
+          done.push(`${plan[t].length} ${t.replace('_', ' ')}`);
+        }
+        st.parsed = null; st.fileName = null;
+        toast(done.length ? `Imported: ${done.join(', ')}.` : 'Nothing to import.');
+        await ctx.reload();
+      }));
+    },
+  };
+}
+
+// ------------------------------------------------------------ GPS CSV upload
+export function gps(ctx) {
+  const st = ctx.state;
+  const up = st.upload;
+  const known = new Map(ctx.ix.players.map((p) => [p.name.toLowerCase(), p]));
+  let preview = [];
+  if (up) {
+    preview = sessionTotals(up.headers, up.rows, up.map);
+  }
+  const days = [...new Set(ctx.ix.gps.map((g) => `${g.date}|${g.kind}`))].sort().reverse().slice(0, 30);
+  const sel = (k) => `<select class="in" data-map="${k}"><option value="-1">— none —</option>${up.headers.map((h, i) => `<option value="${i}"${up.map[k] === i ? ' selected' : ''}>${esc(h)}</option>`).join('')}</select>`;
+  const dateCol = up && up.map.date >= 0 ? toISODate(up.rows[0]?.[up.map.date]) : null;
+  return {
+    html: `<section class="card"><h3>Upload a GPS export (CSV)</h3>
+      <p class="hint">Works with a Catapult OpenField CSV export (the same columns your dashboard uses), and most other GPS CSVs – you can match the columns below. Upload one day at a time.</p>
+      <label class="file btn pri">Choose CSV<input type="file" id="gps-file" accept=".csv,text/csv"></label> ${up ? `<span class="muted">${esc(up.fileName)} · ${up.rows.length} rows</span>` : ''}
+    </section>
+    ${up ? `<section class="card"><h3>Session details</h3>
+      <div class="form">
+        <label>Date<input class="in" type="date" id="gps-date" value="${esc(st.date || dateCol || today())}"></label>
+        <label>Type<select class="in" id="gps-kind"><option value="train"${st.kind !== 'match' ? ' selected' : ''}>Training</option><option value="match"${st.kind === 'match' ? ' selected' : ''}>Match</option></select></label>
+        <label>Session code (MD)<input class="in" id="gps-md" placeholder="e.g. MD-4" value="${esc(st.md ?? preview[0]?.md ?? '')}"></label>
+        <label>Title<input class="in" id="gps-title" placeholder="e.g. Training / Opponent" value="${esc(st.title ?? preview[0]?.theme ?? '')}"></label>
+      </div>
+      <div class="form match-only"${st.kind === 'match' ? '' : ' hidden'}>
+        <label>Opponent<input class="in" id="m-opp" value="${esc(preview[0]?.opponent || '')}"></label>
+        <label>Competition<input class="in" id="m-comp" value="${esc(preview[0]?.competition || '')}"></label>
+        <label>Score (us-them)<input class="in" id="m-score" placeholder="2-1" value="${esc(preview[0]?.score || '')}"></label>
+        <label>Result<select class="in" id="m-res"><option value="">–</option>${['W', 'D', 'L'].map((r) => `<option${preview[0]?.result?.toUpperCase().startsWith(r) ? ' selected' : ''}>${r}</option>`).join('')}</select></label>
+      </div>
+      <details class="map"><summary>Column matching</summary><div class="form">${['name', 'period', 'date', 'md', ...METRICS.map((m) => m.k)].map((k) => `<label>${esc(MET[k]?.label || { name: 'Player name', period: 'Period / drill', date: 'Date', md: 'Session code' }[k])}${sel(k)}</label>`).join('')}</div>
+        <p class="hint">Rows where the period is “Session” are used as whole-session totals; otherwise a player’s periods are added together.</p></details>
+    </section>
+    <section class="card"><div class="ch"><h3>Preview</h3><span>${preview.length} players</span></div>
+      <div class="tblw"><table class="tbl"><thead><tr><th>Player</th>${['dur', 'dist', 'hsr', 'sprint', 'acc', 'dec', 'vmax'].map((k) => `<th class="n">${esc(MET[k].short)}</th>`).join('')}</tr></thead><tbody>
+      ${preview.map((r) => `<tr><th>${esc(r.name)} ${known.has(r.name.toLowerCase()) ? '' : '<span class="pill new">new player</span>'}</th>${['dur', 'dist', 'hsr', 'sprint', 'acc', 'dec', 'vmax'].map((k) => `<td class="n">${fmt(r.metrics[k], MET[k].dp)}</td>`).join('')}</tr>`).join('')}
+      </tbody></table></div>
+      <button class="btn pri" id="gps-save">Save ${preview.length} players’ data</button> <button class="btn" id="gps-cancel">Cancel</button>
+    </section>` : ''}
+    <section class="card"><h3>Recent GPS days</h3>${days.length ? `<table class="tbl compact"><thead><tr><th>Date</th><th>Type</th><th class="n">Players</th><th class="n">Avg distance</th><th></th></tr></thead><tbody>
+      ${days.map((k) => { const [d, kind] = k.split('|'); const rows = ctx.ix.byDay.get(k) || []; const t = totals(rows); return `<tr><th>${esc(niceLong(d))}</th><td>${kind === 'match' ? 'Match' : 'Training'} ${esc(rows[0]?.md || '')}</td><td class="n">${rows.length}</td><td class="n">${fmt(t.dist / rows.length)}</td><td class="acts"><button class="btn sm warn" data-delday="${esc(k)}">Delete</button></td></tr>`; }).join('')}
+      </tbody></table>` : '<p class="muted">None yet.</p>'}</section>`,
+    bind(root) {
+      $('#gps-file', root).addEventListener('change', async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        try { const r = readGpsCsv(parseCSV(await f.text())); st.upload = { ...r, fileName: f.name }; st.date = null; st.md = null; st.title = null; ctx.rerender(); }
+        catch (err) { toast(err.message, true); }
+      });
+      if (up) {
+        const keep = () => { st.date = val(root, '#gps-date'); st.kind = val(root, '#gps-kind'); st.md = val(root, '#gps-md'); st.title = val(root, '#gps-title'); };
+        $('#gps-kind', root).addEventListener('change', () => { keep(); ctx.rerender(); });
+        $$('[data-map]', root).forEach((s) => s.addEventListener('change', () => { keep(); up.map[s.dataset.map] = +s.value; ctx.rerender(); }));
+        $('#gps-cancel', root).addEventListener('click', () => { st.upload = null; ctx.rerender(); });
+        $('#gps-save', root).addEventListener('click', (e) => busy(e.target, async () => {
+          keep();
+          const date = st.date; if (!date) throw new Error('Choose the session date.');
+          const kind = st.kind || 'train';
+          const newP = preview.filter((r) => !known.has(r.name.toLowerCase())).map((r) => ({ name: r.name, active: true }));
+          if (newP.length && !confirm(`${newP.length} name(s) don’t match an existing player and will be added as new players:\n${newP.map((p) => p.name).join(', ')}\n\nContinue?`)) return;
+          if (newP.length) for (const p of await ctx.save('players', newP)) known.set(p.name.toLowerCase(), p);
+          await ctx.save('gps', preview.map((r) => ({ player_id: known.get(r.name.toLowerCase()).id, date, kind, md: kind === 'match' ? 'MD' : st.md || null, title: kind === 'match' ? val(root, '#m-opp') || 'Match' : st.title || 'Training', metrics: r.metrics })));
+          if (kind === 'match' && val(root, '#m-opp')) await ctx.save('matches', [{ date, opponent: val(root, '#m-opp'), competition: val(root, '#m-comp') || null, score: val(root, '#m-score') || null, result: val(root, '#m-res') || null }]);
+          st.upload = null; toast(`Saved GPS for ${preview.length} players.`); await ctx.reload();
+        }));
+      }
+      $$('[data-delday]', root).forEach((b) => b.addEventListener('click', () => {
+        const [date, kind] = b.dataset.delday.split('|');
+        if (!confirm(`Delete all ${kind} GPS for ${niceLong(date)}?`)) return;
+        busy(b, async () => { await ctx.del('gps', { date, kind }); toast('Deleted.'); await ctx.reload(); });
+      }));
+    },
+  };
+}
+
+// ------------------------------------------------------------ Gym programmes
+export function gymStaff(ctx) {
+  const st = ctx.state;
+  const list = [...ctx.cache.gym_programmes].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+  const ed = st.edit;
+  const exRow = (e = {}) => `<tr class="exr"><td><input class="in" data-e="n" value="${esc(e.n || '')}" placeholder="Exercise" aria-label="Exercise"></td><td><input class="in" data-e="s" value="${esc(e.s || '')}" placeholder="Sets" aria-label="Sets" style="width:60px"></td><td><input class="in" data-e="r" value="${esc(e.r || '')}" placeholder="Reps / time" aria-label="Reps" style="width:100px"></td><td><input class="in" data-e="l" value="${esc(e.l || '')}" placeholder="Load" aria-label="Load" style="width:90px"></td><td><input class="in" data-e="note" value="${esc(e.note || '')}" placeholder="Coaching note" aria-label="Note"></td><td><button class="btn sm" data-x="ex" aria-label="Remove exercise">✕</button></td></tr>`;
+  const dayBox = (d = {}) => `<div class="dbox"><div class="row wrap"><label>Date <input class="in" type="date" data-d="date" value="${esc(d.date || '')}"></label><label>or label <input class="in" data-d="label" value="${esc(d.label || '')}" placeholder="e.g. Day A · Lower"></label><label>Focus <input class="in" data-d="focus" value="${esc(d.focus || '')}" placeholder="lower / upper / iso" style="width:120px"></label><button class="btn sm warn" data-x="day">Remove day</button></div>
+    <table class="tbl edit"><tbody>${(d.ex?.length ? d.ex : [{}]).map(exRow).join('')}</tbody></table><button class="btn sm" data-add="ex">+ Exercise</button>
+    <label class="full">Day note<input class="in" data-d="note" value="${esc(d.note || '')}"></label></div>`;
+  return {
+    html: ed ? `<section class="card"><div class="ch"><h3>${ed.id ? 'Edit programme' : 'New programme'}</h3><button class="lnk" id="g-back">← Back to list</button></div>
+      <div class="form"><label>For<select class="in" id="g-for">${playerOptions(ctx.ix, ed.player_id, { squad: true })}</select></label>
+        <label>Title<input class="in" id="g-title" value="${esc(ed.title || '')}" placeholder="e.g. In-season strength"></label>
+        <label>Start date<input class="in" type="date" id="g-start" value="${esc(ed.start_date || '')}"></label></div>
+      <label class="full">Notes for the player<textarea class="in" id="g-notes" rows="2">${esc(ed.notes || '')}</textarea></label>
+      <div id="g-days">${(ed.days?.length ? ed.days : [{}]).map(dayBox).join('')}</div>
+      <button class="btn" id="g-addday">+ Add day</button>
+      <div class="row wrap end"><button class="btn pri" id="g-save">Save programme</button>${ed.id ? '<button class="btn" id="g-copy">Copy to other players…</button><button class="btn warn" id="g-del">Delete</button>' : ''}</div>
+      <div id="g-copybox" hidden class="copybox"><p class="hint">Tick players to give each of them their own copy (which you can then adjust).</p><div class="checks">${ctx.ix.players.filter((p) => p.active !== false).map((p) => `<label class="ck"><input type="checkbox" value="${esc(p.id)}"><span>${esc(p.name)}</span></label>`).join('')}</div><button class="btn pri" id="g-copygo">Create copies</button></div>
+    </section>`
+      : `<section class="card"><div class="ch"><h3>Gym programmes</h3><button class="btn pri" id="g-new">+ New programme</button></div>
+      ${list.length ? `<table class="tbl"><thead><tr><th>Programme</th><th>For</th><th class="n">Days</th><th>Updated</th><th></th></tr></thead><tbody>${list.map((g) => `<tr><th>${esc(g.title)}</th><td>${g.player_id ? esc(nameOf(ctx.ix, g.player_id)) : '<b>Whole squad</b>'}</td><td class="n">${(g.days || []).length}</td><td>${esc(g.updated_at ? nice(g.updated_at.slice(0, 10)) : '')}</td><td class="acts"><button class="btn sm" data-edit="${esc(g.id)}">Edit</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No programmes yet. Import them from the dashboard or create one.</p>'}</section>`,
+    bind(root) {
+      if (!ed) {
+        $('#g-new', root).addEventListener('click', () => { st.edit = { days: [{}] }; ctx.rerender(); });
+        $$('[data-edit]', root).forEach((b) => b.addEventListener('click', () => { st.edit = structuredClone(list.find((g) => g.id === b.dataset.edit)); ctx.rerender(); }));
+        return;
+      }
+      const read = () => ({
+        ...ed, player_id: val(root, '#g-for') || null, title: val(root, '#g-title'), start_date: val(root, '#g-start') || null, notes: val(root, '#g-notes'),
+        days: $$('.dbox', root).map((b) => ({
+          date: $('[data-d=date]', b).value || null, label: $('[data-d=label]', b).value.trim(), focus: $('[data-d=focus]', b).value.trim(), note: $('[data-d=note]', b).value.trim(),
+          ex: $$('.exr', b).map((r) => Object.fromEntries(['n', 's', 'r', 'l', 'note'].map((k) => [k, $(`[data-e=${k}]`, r).value.trim()]))).filter((e) => e.n),
+        })).filter((d) => d.ex.length || d.note),
+      });
+      root.addEventListener('click', (e) => {
+        const t = e.target;
+        if (t.dataset.add === 'ex') { t.previousElementSibling.querySelector('tbody').insertAdjacentHTML('beforeend', exRow()); }
+        if (t.dataset.x === 'ex') t.closest('tr').remove();
+        if (t.dataset.x === 'day') t.closest('.dbox').remove();
+      });
+      $('#g-addday', root).addEventListener('click', () => $('#g-days', root).insertAdjacentHTML('beforeend', dayBox()));
+      $('#g-back', root).addEventListener('click', () => { st.edit = null; ctx.rerender(); });
+      $('#g-save', root).addEventListener('click', (e) => busy(e.target, async () => {
+        const g = read(); if (!g.title) throw new Error('Give the programme a title.');
+        if (!g.days.length) throw new Error('Add at least one exercise.');
+        g.days.sort((a, b) => (a.date && b.date ? a.date.localeCompare(b.date) : 0));
+        g.updated_at = new Date().toISOString();
+        await ctx.save('gym_programmes', [g]); st.edit = null; toast('Programme saved.'); await ctx.reload();
+      }));
+      $('#g-del', root)?.addEventListener('click', (e) => { if (confirm('Delete this programme?')) busy(e.target, async () => { await ctx.del('gym_programmes', { id: ed.id }); st.edit = null; toast('Deleted.'); await ctx.reload(); }); });
+      $('#g-copy', root)?.addEventListener('click', () => { $('#g-copybox', root).hidden = false; });
+      $('#g-copygo', root)?.addEventListener('click', (e) => busy(e.target, async () => {
+        const ids = $$('#g-copybox input:checked', root).map((c) => c.value);
+        if (!ids.length) throw new Error('Tick at least one player.');
+        const g = read();
+        await ctx.save('gym_programmes', ids.map((pid) => ({ ...g, id: undefined, src: null, player_id: pid, updated_at: new Date().toISOString() })));
+        toast(`Created ${ids.length} cop${ids.length === 1 ? 'y' : 'ies'}.`); st.edit = null; await ctx.reload();
+      }));
+    },
+  };
+}
+
+// ------------------------------------------------------------ Schedule
+export function schedule(ctx) {
+  const st = ctx.state;
+  const ws = st.week || weekStart(today());
+  const cur = ctx.cache.schedule.find((s) => s.week_start === ws);
+  const prev = ctx.cache.schedule.filter((s) => s.week_start < ws).sort((a, b) => b.week_start.localeCompare(a.week_start))[0];
+  const days = st.draft?.week_start === ws ? st.draft.days : cur?.days || Array.from({ length: 7 }, () => ({ mode: 'rest', title: 'Rest' }));
+  const note = st.draft?.week_start === ws ? st.draft.note : cur?.note || '';
+  return {
+    html: `<section class="card"><div class="ch"><h3>Weekly schedule</h3>
+      <div class="row"><button class="btn sm" id="s-prev" aria-label="Previous week">←</button><input class="in" type="date" id="s-week" value="${esc(ws)}" aria-label="Week"><button class="btn sm" id="s-next" aria-label="Next week">→</button></div></div>
+      <p class="hint">Week commencing ${esc(niceLong(ws))}. ${cur ? 'Published – players can see it.' : '<b>Not published yet.</b>'}${prev && !cur ? ` <button class="lnk" id="s-copy">Copy from w/c ${esc(nice(prev.week_start))}</button>` : ''}</p>
+      <div class="sdays">${days.map((d, i) => `<div class="sday" data-i="${i}"><header><b>${DOW[i]}</b> <small>${esc(nice(addDays(ws, i)))}</small></header>
+        <select class="in" data-k="mode"><option value="session"${d.mode === 'session' ? ' selected' : ''}>Training</option><option value="match"${d.mode === 'match' ? ' selected' : ''}>Match</option><option value="rest"${d.mode !== 'session' && d.mode !== 'match' ? ' selected' : ''}>Rest / off</option></select>
+        <input class="in" data-k="title" value="${esc(d.title || '')}" placeholder="Title" aria-label="${DOW[i]} title">
+        <input class="in" data-k="md" value="${esc(d.md || '')}" placeholder="MD code" aria-label="${DOW[i]} MD code">
+        <input class="in" data-k="sub" value="${esc(d.sub || '')}" placeholder="Detail (optional)" aria-label="${DOW[i]} detail">
+        <textarea class="in" data-k="items" rows="4" placeholder="09:30 Report&#10;11:00 Training" aria-label="${DOW[i]} timings">${esc((d.items || []).map((x) => `${x.t ? x.t + ' ' : ''}${x.lab}`).join('\n'))}</textarea></div>`).join('')}</div>
+      <label class="full">Note to the squad<input class="in" id="s-note" value="${esc(note)}"></label>
+      <div class="row end">${cur ? '<button class="btn warn" id="s-del">Unpublish</button>' : ''}<button class="btn pri" id="s-save">${cur ? 'Save changes' : 'Publish week'}</button></div></section>
+      <section class="card"><h3>Preview</h3>${scheduleStrip({ week_start: ws, days, note })}</section>`,
+    bind(root) {
+      const read = () => $$('.sday', root).map((b) => {
+        const g = (k) => $(`[data-k=${k}]`, b).value.trim();
+        const items = g('items').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const m = l.match(/^(\d{1,2}[:.]\d{2}|TBC)\s+(.*)$/i); return m ? { t: m[1], lab: m[2] } : { t: '', lab: l }; });
+        return { mode: g('mode'), title: g('title'), md: g('md'), sub: g('sub'), items };
+      });
+      const go = (w) => { st.week = weekStart(w); st.draft = null; ctx.rerender(); };
+      $('#s-prev', root).addEventListener('click', () => go(addDays(ws, -7)));
+      $('#s-next', root).addEventListener('click', () => go(addDays(ws, 7)));
+      $('#s-week', root).addEventListener('change', (e) => e.target.value && go(e.target.value));
+      $('#s-copy', root)?.addEventListener('click', () => { st.draft = { week_start: ws, days: structuredClone(prev.days), note: prev.note || '' }; ctx.rerender(); });
+      $$('.sday .in', root).forEach((el) => el.addEventListener('change', () => { st.draft = { week_start: ws, days: read(), note: val(root, '#s-note') }; ctx.rerender(); }));
+      $('#s-save', root).addEventListener('click', (e) => busy(e.target, async () => { await ctx.save('schedule', [{ week_start: ws, days: read(), note: val(root, '#s-note') || null }]); st.draft = null; toast('Schedule published.'); await ctx.reload(); }));
+      $('#s-del', root)?.addEventListener('click', (e) => { if (confirm('Unpublish this week?')) busy(e.target, async () => { await ctx.del('schedule', { week_start: ws }); toast('Unpublished.'); await ctx.reload(); }); });
+    },
+  };
+}
+
+// ------------------------------------------------------------ Matches
+export function matchesStaff(ctx) {
+  const list = [...ctx.cache.matches].sort((a, b) => b.date.localeCompare(a.date));
+  const row = (m = {}) => `<tr data-id="${esc(m.id || '')}"><td><input class="in" type="date" data-f="date" value="${esc(m.date || '')}" aria-label="Date"></td><td><input class="in" data-f="opponent" value="${esc(m.opponent || '')}" placeholder="Opponent" aria-label="Opponent"></td><td><input class="in" data-f="competition" value="${esc(m.competition || '')}" placeholder="Competition" aria-label="Competition"></td>
+    <td><select class="in" data-f="venue" aria-label="Venue"><option value="">–</option>${['Home', 'Away', 'Neutral'].map((v) => `<option${m.venue === v ? ' selected' : ''}>${v}</option>`).join('')}</select></td><td><input class="in" data-f="score" value="${esc(m.score || '')}" placeholder="2-1" style="width:70px" aria-label="Score"></td>
+    <td><select class="in" data-f="result" aria-label="Result"><option value="">–</option>${['W', 'D', 'L'].map((v) => `<option${m.result === v ? ' selected' : ''}>${v}</option>`).join('')}</select></td>
+    <td class="acts"><button class="btn sm${m.id ? '' : ' pri'}" data-act="save">${m.id ? 'Save' : 'Add'}</button>${m.id ? '<button class="btn sm warn" data-act="del">Delete</button>' : ''}</td></tr>`;
+  return {
+    html: `<section class="card"><h3>Matches</h3><p class="hint">Match GPS is added from the GPS upload or dashboard import; use this to fix or add results.</p>
+      <div class="tblw"><table class="tbl edit"><thead><tr><th>Date</th><th>Opponent</th><th>Competition</th><th>Venue</th><th>Score</th><th>Result</th><th></th></tr></thead><tbody>${row()}${list.map(row).join('')}</tbody></table></div></section>`,
+    bind(root) {
+      $$('tr[data-id]', root).forEach((tr) => {
+        const f = (k) => tr.querySelector(`[data-f=${k}]`).value.trim();
+        tr.querySelector('[data-act=save]').addEventListener('click', (e) => busy(e.target, async () => {
+          if (!f('date') || !f('opponent')) throw new Error('Date and opponent are needed.');
+          await ctx.save('matches', [{ date: f('date'), opponent: f('opponent'), competition: f('competition') || null, venue: f('venue') || null, score: f('score') || null, result: f('result') || null }]);
+          if (tr.dataset.id) { const old = list.find((m) => m.id === tr.dataset.id); if (old && old.date !== f('date')) await ctx.del('matches', { id: old.id }); }
+          toast('Saved.'); await ctx.reload();
+        }));
+        tr.querySelector('[data-act=del]')?.addEventListener('click', (e) => { if (confirm('Delete this match result? (GPS data stays.)')) busy(e.target, async () => { await ctx.del('matches', { id: tr.dataset.id }); await ctx.reload(); }); });
+      });
+    },
+  };
+}
+
+// ------------------------------------------------------------ Testing
+export function testsStaff(ctx) {
+  const st = ctx.state;
+  const recent = [...ctx.cache.tests].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 60);
+  const testNames = [...new Set(ctx.cache.tests.map((t) => t.test))].sort();
+  return {
+    html: `<section class="card"><h3>Add a result</h3>
+      <div class="form"><label>Player<select class="in" id="t-p">${playerOptions(ctx.ix, st.p, { blank: true })}</select></label><label>Date<input class="in" type="date" id="t-d" value="${esc(today())}"></label>
+        <label>Test<input class="in" id="t-t" list="t-names" placeholder="e.g. CMJ"><datalist id="t-names">${testNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></label></div>
+      <label class="full">Results – one per line as <code>Measure = value</code><textarea class="in" id="t-m" rows="3" placeholder="Jump Height (cm) = 41.2&#10;RSI-modified = 0.62"></textarea></label>
+      <button class="btn pri" id="t-add">Save result</button></section>
+    <section class="card"><h3>Upload testing CSV</h3><p class="hint">Columns: <code>Name</code>, <code>Date</code>, <code>Test</code>, then one column per measure. If there’s no Test column, type the test name first.</p>
+      <div class="row wrap"><input class="in" id="t-csvname" placeholder="Test name (if not in the file)"><label class="file btn">Choose CSV<input type="file" id="t-csv" accept=".csv,text/csv"></label></div></section>
+    <section class="card"><h3>Recent results</h3>${recent.length ? `<div class="tblw"><table class="tbl compact"><thead><tr><th>Date</th><th>Player</th><th>Test</th><th>Results</th><th></th></tr></thead><tbody>${recent.map((t) => `<tr><td>${esc(nice(t.date))}</td><th>${esc(nameOf(ctx.ix, t.player_id))}</th><td>${esc(t.test)}</td><td class="wrapcell">${Object.entries(t.metrics).slice(0, 4).map(([k, v]) => `${esc(k)}: <b>${esc(typeof v === 'number' ? fmt(v, v % 1 ? 2 : 0) : v)}</b>`).join(' · ')}</td><td class="acts"><button class="btn sm warn" data-del="${esc(t.id)}">Delete</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">None yet.</p>'}</section>`,
+    bind(root) {
+      $('#t-add', root).addEventListener('click', (e) => busy(e.target, async () => {
+        const pid = val(root, '#t-p'), date = val(root, '#t-d'), test = val(root, '#t-t');
+        if (!pid || !date || !test) throw new Error('Choose player, date and test.');
+        const metrics = {};
+        val(root, '#t-m').split('\n').forEach((l) => { const i = l.indexOf('='); if (i > 0) { const k = l.slice(0, i).trim(); const v = l.slice(i + 1).trim(); if (k && v) metrics[k] = num(v) ?? v; } });
+        if (!Object.keys(metrics).length) throw new Error('Add at least one "Measure = value" line.');
+        st.p = pid;
+        await ctx.save('tests', [{ player_id: pid, date, test, metrics }]); toast('Saved.'); await ctx.reload();
+      }));
+      $('#t-csv', root).addEventListener('change', (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        busy(null, async () => {
+          const rows = readTestsCsv(parseCSV(await f.text()));
+          const fallback = val(root, '#t-csvname');
+          const byName = new Map(ctx.ix.players.map((p) => [p.name.toLowerCase(), p.id]));
+          const miss = [...new Set(rows.filter((r) => !byName.has(r.name.toLowerCase())).map((r) => r.name))];
+          const ok = rows.filter((r) => byName.has(r.name.toLowerCase()) && (r.test || fallback));
+          if (!ok.length) throw new Error(miss.length ? `No names matched your players (e.g. ${miss.slice(0, 3).join(', ')}).` : 'No rows with a test name. Type the test name first.');
+          if (!confirm(`Save ${ok.length} results?${miss.length ? `\n\nSkipped – not in the squad: ${miss.join(', ')}` : ''}`)) return;
+          await ctx.save('tests', ok.map((r) => ({ player_id: byName.get(r.name.toLowerCase()), date: r.date, test: r.test || fallback, metrics: r.metrics })));
+          toast(`Saved ${ok.length} results.`); await ctx.reload();
+        });
+      });
+      $$('[data-del]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => { await ctx.del('tests', { id: b.dataset.del }); await ctx.reload(); })));
+    },
+  };
+}
+
+// ------------------------------------------------------------ Nutrition
+export function nutritionStaff(ctx) {
+  const st = ctx.state;
+  const pid = st.p || ctx.ix.players[0]?.id;
+  const items = ctx.cache.nutrition.filter((n) => n.player_id === pid).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const KINDS = { plan: 'Plan / targets', supplements: 'Supplements', preferences: 'Food preferences', body_comp: 'Body composition', note: 'Note' };
+  const desc = (n) => n.kind === 'supplements' ? (n.data?.items || []).join(', ') : n.kind === 'body_comp' ? `Skinfolds ${fmt(n.data?.sum8, 1)} mm${n.data?.mass ? ` · ${fmt(n.data.mass, 1)} kg` : ''}` : n.kind === 'preferences' ? [n.data?.dislike && `Dislikes: ${n.data.dislike}`, n.data?.note].filter(Boolean).join(' · ') : n.data?.text || '';
+  return {
+    html: `<section class="card"><div class="ch"><h3>Nutrition</h3><select class="in" id="n-p" aria-label="Player">${playerOptions(ctx.ix, pid)}</select></div>
+      ${items.length ? `<table class="tbl compact"><thead><tr><th>Type</th><th>Date</th><th>Details</th><th></th></tr></thead><tbody>${items.map((n) => `<tr><th>${esc(KINDS[n.kind] || n.kind)}</th><td>${esc(n.date ? nice(n.date) : '–')}</td><td class="wrapcell">${esc(desc(n)).slice(0, 220)}</td><td class="acts"><button class="btn sm warn" data-del="${esc(n.id)}">Delete</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nothing yet for this player.</p>'}
+    </section>
+    <section class="card"><h3>Add for ${esc(nameOf(ctx.ix, pid))}</h3>
+      <div class="form"><label>Type<select class="in" id="n-k">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}"${st.k === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><label>Date<input class="in" type="date" id="n-d" value="${esc(today())}"></label><label>Title<input class="in" id="n-t" placeholder="optional"></label></div>
+      <div class="nk" data-for="plan note"><label class="full">Text<textarea class="in" id="n-text" rows="4" placeholder="Targets, meal plan, advice…"></textarea></label></div>
+      <div class="nk" data-for="supplements"><label class="full">Supplements – one per line<textarea class="in" id="n-items" rows="3" placeholder="Creatine 5 g daily"></textarea></label></div>
+      <div class="nk" data-for="preferences"><div class="form"><label>Dislikes<input class="in" id="n-dis"></label><label>Other notes<input class="in" id="n-pn"></label></div></div>
+      <div class="nk" data-for="body_comp"><div class="form"><label>Sum of skinfolds (mm)<input class="in" id="n-sum" inputmode="decimal"></label><label>Body mass (kg)<input class="in" id="n-mass" inputmode="decimal"></label></div></div>
+      <button class="btn pri" id="n-save">Save</button></section>`,
+    bind(root) {
+      const showK = () => { const k = val(root, '#n-k'); $$('.nk', root).forEach((d) => { d.hidden = !d.dataset.for.split(' ').includes(k); }); };
+      showK();
+      $('#n-k', root).addEventListener('change', () => { st.k = val(root, '#n-k'); showK(); });
+      $('#n-p', root).addEventListener('change', (e) => { st.p = e.target.value; ctx.rerender(); });
+      $('#n-save', root).addEventListener('click', (e) => busy(e.target, async () => {
+        const kind = val(root, '#n-k');
+        const data = kind === 'supplements' ? { items: val(root, '#n-items').split('\n').map((s) => s.trim()).filter(Boolean) }
+          : kind === 'preferences' ? { dislike: val(root, '#n-dis'), note: val(root, '#n-pn') }
+          : kind === 'body_comp' ? { sum8: num(val(root, '#n-sum')), mass: num(val(root, '#n-mass')) }
+          : { text: val(root, '#n-text') };
+        const empty = kind === 'supplements' ? !data.items.length : kind === 'body_comp' ? data.sum8 === null && data.mass === null : kind === 'preferences' ? !data.dislike && !data.note : !data.text;
+        if (empty) throw new Error('Fill in the details first.');
+        await ctx.save('nutrition', [{ player_id: pid, kind, date: kind === 'supplements' || kind === 'preferences' ? null : val(root, '#n-d') || null, title: val(root, '#n-t') || null, data }]);
+        toast('Saved.'); await ctx.reload();
+      }));
+      $$('[data-del]', root).forEach((b) => b.addEventListener('click', () => { if (confirm('Delete this entry?')) busy(b, async () => { await ctx.del('nutrition', { id: b.dataset.del }); await ctx.reload(); }); }));
+    },
+  };
+}
+
+// ------------------------------------------------------------ Weekly comments
+export function reports(ctx) {
+  const st = ctx.state;
+  const ws = st.week || weekStart(addDays(today(), -7));
+  const end = addDays(ws, 7);
+  const get = (pid) => ctx.cache.reports.find((r) => (r.player_id ?? null) === pid && r.week_start === ws)?.body || '';
+  const act = ctx.ix.players.filter((p) => p.active !== false);
+  return {
+    html: `<section class="card"><div class="ch"><h3>Weekly comments</h3><div class="row"><button class="btn sm" id="r-prev" aria-label="Previous week">←</button><input class="in" type="date" id="r-week" value="${esc(ws)}" aria-label="Week"><button class="btn sm" id="r-next" aria-label="Next week">→</button></div></div>
+      <p class="hint">Week commencing ${esc(niceLong(ws))}. Players see these on their Weekly and Home pages. Leave blank for no comment.</p>
+      <label class="full"><b>Message to the whole squad</b><textarea class="in" data-pid="" rows="2">${esc(get(null))}</textarea></label>
+      <div class="tblw"><table class="tbl edit"><thead><tr><th>Player</th><th class="n">Sessions</th><th class="n">Distance</th><th class="n">HSR</th><th>Comment</th></tr></thead><tbody>
+      ${act.map((p) => { const t = totals(ctx.ix.gps.filter((g) => g.player_id === p.id && g.date >= ws && g.date < end)); return `<tr><th>${esc(p.name)}</th><td class="n">${t.sessions}</td><td class="n">${fmt(t.dist)}</td><td class="n">${fmt(t.hsr)}</td><td style="min-width:280px"><textarea class="in" data-pid="${esc(p.id)}" rows="1" aria-label="Comment for ${esc(p.name)}">${esc(get(p.id))}</textarea></td></tr>`; }).join('')}
+      </tbody></table></div><div class="row end"><button class="btn pri" id="r-save">Save comments</button></div></section>`,
+    bind(root) {
+      const go = (w) => { st.week = weekStart(w); ctx.rerender(); };
+      $('#r-prev', root).addEventListener('click', () => go(addDays(ws, -7)));
+      $('#r-next', root).addEventListener('click', () => go(addDays(ws, 7)));
+      $('#r-week', root).addEventListener('change', (e) => e.target.value && go(e.target.value));
+      $('#r-save', root).addEventListener('click', (e) => busy(e.target, async () => {
+        const save = [], del = [];
+        $$('textarea[data-pid]', root).forEach((t) => {
+          const pid = t.dataset.pid || null; const body = t.value.trim(); const had = get(pid);
+          if (body && body !== had) save.push({ player_id: pid, week_start: ws, body });
+          else if (!body && had) del.push(pid);
+        });
+        if (save.length) await ctx.save('reports', save);
+        for (const pid of del) await ctx.del('reports', { player_id: pid, week_start: ws });
+        toast(save.length || del.length ? 'Comments saved.' : 'No changes.'); await ctx.reload();
+      }));
+    },
+  };
+}
+
+// ------------------------------------------------------------ Staff access
+export function access(ctx) {
+  const demo = ctx.store.mode === 'demo';
+  return {
+    html: `<section class="card"><h3>Staff access</h3>
+      <p class="hint">Anyone whose login email is on this list can see every player and change everything. Players can only ever read their own data (plus squad GPS, matches and schedules).</p>
+      ${demo ? '<p class="warnbox">You are in demo mode – staff access is managed once the app is connected to your database (see README).</p>' : ''}
+      <table class="tbl compact"><tbody>${ctx.cache.staff.map((s) => `<tr><th>${esc(s.email)}</th><td class="acts"><button class="btn sm warn" data-del="${esc(s.email)}">Remove</button></td></tr>`).join('') || '<tr><td class="muted">No staff listed.</td></tr>'}</tbody></table>
+      <div class="row wrap"><input class="in" id="a-email" type="email" placeholder="colleague@club.com" aria-label="Staff email"><button class="btn pri" id="a-add">Add staff member</button></div>
+      <p class="hint">They then sign up on the login screen with that email (“Create account”).</p></section>`,
+    bind(root) {
+      $('#a-add', root).addEventListener('click', (e) => busy(e.target, async () => {
+        const email = val(root, '#a-email').toLowerCase(); if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error('Enter a valid email.');
+        await ctx.save('staff', [{ email }]); toast('Added.'); await ctx.reload();
+      }));
+      $$('[data-del]', root).forEach((b) => b.addEventListener('click', () => {
+        if (ctx.cache.staff.length <= 1) { toast('You can’t remove the last staff member.', true); return; }
+        if (confirm(`Remove staff access for ${b.dataset.del}?`)) busy(b, async () => { await ctx.del('staff', { email: b.dataset.del }); await ctx.reload(); });
+      }));
+    },
+  };
+}
+
+export const STAFF_VIEWS = { overview, players, import: importer, gps, gym: gymStaff, schedule, matches: matchesStaff, tests: testsStaff, nutrition: nutritionStaff, reports, access };
+export { COLUMN_GUESS };

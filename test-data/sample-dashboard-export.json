@@ -1,0 +1,20 @@
+{"format":"ssm-export","version":1,"exportedAt":"2026-12-10T12:00:00Z","blobs":[],"docs":[
+{"path":"gps_train/2026-12-08","data":{"d":"2026-12-08","cols":["Name","Period Name","Type","Period Number","Total Duration","Total Distance","Total Player Load","Total High Speed Running (Absolute)","Sprint Distance (Absolute)","Acceleration B2-3 Total Efforts (Gen 2)","Deceleration B2-3 Total Efforts (Gen 2)","Meterage Per Minute","Maximum Velocity","Max Vel (% Max)","Session Type (MD)","Session Theme"],"rows":[
+["Ryan Cole","Session",null,0,4200,6950.2,690.1,610.4,140.2,52,61,99.3,9.12,95.0,"MD-4","Strength"],
+["Ryan Cole","Warm Up",null,1,900,1100,90,0,0,4,3,73,5.1,53,"MD-4","Strength"],
+["Test Newplayer","Session",null,0,4100,6100,600,410,80,44,50,89.3,8.4,88,"MD-4","Strength"]]}},
+{"path":"gps_match/2026-12-05","data":{"d":"2026-12-05","cols":["Name","Period Name","Period Number","Total Duration","Total Distance","Total High Speed Running (Absolute)","Sprint Distance (Absolute)","Maximum Velocity","Opponent","Competition","Score","Result"],"rows":[
+["Ryan Cole","Session",0,5700,10950,980,260,9.4,"Ashby City (H)","League","3-2","W"]]}},
+{"path":"gym_plans/ryan-cole","data":{"name":"Ryan Cole","days":{"2026-12-11":{"ex":[{"n":"Trap Bar Deadlift","s":"2","r":"5","l":"80"},{"n":"Copenhagen Plank","s":"2","r":"15s ES","l":"BW"}],"focus":"lower","note":"Minimal volume, high intent"}}}},
+{"path":"tests/2026-12","data":{"m":"2026-12","cols":["__date","__type","Name","Body Weight (kg)","Time","Jump Height (Imp-Mom) [cm]","RSI-modified (Imp-Mom) [m/s]"],"rows":[
+["2026-12-02","CMJ","Ryan Cole",null,0.41,44.1,0.66],["2026-12-02","Body Weight","Ryan Cole",77.4,0.4,null,null],["2026-12-02","CMJ","Ryan Cole",null,0.42,44.6,0.67]]}},
+{"path":"skinfolds/ryan-cole_2026-12-02","data":{"n":"Ryan Cole","d":"2026-12-02","mass":77.4,"s":{"abd":[8.4,8.6,null],"bic":[3,null,null],"tri":[5.2,5.0,5.1]}}},
+{"path":"nut_diet/players","data":{"p":{"Ryan Cole":{"dislike":"Olives"}}}},
+{"path":"nut_cfg/main","data":{"supps":[{"id":"s1","name":"Creatine 5 g"},{"id":"s2","name":"Vitamin D"}]}},
+{"path":"nut_supp/players","data":{"p":{"Ryan Cole":{"s1":true,"s2":true}}}},
+{"path":"wk_sched/2026-12-07","data":{"days":[{"mode":"rest","restLab":"Rest and recovery"},{"mode":"sess","phys":"Hybrid","int":"Moderate","vol":"High","items":[{"lab":"Report","t":"9:30"},{"lab":"Training","t":"11:00"}]},{"mode":"rest","restLab":"Off"},{"mode":"sess","phys":"Intensive","items":[]},{"mode":"sess","phys":"Match Prep","items":[]},{"mode":"match","g1":"GAME v Millbrook (A)","g2":"League GW20","g3":"3:00pm K/O","report":"TBC"},{"mode":"rest","restLab":"Rest"}]}},
+{"path":"squad/numbers","data":{"cole":"7","newplayer":"30"}},
+{"path":"matches/eflc-test","data":{"cole":"u","r_cole":{"a":"Thigh","c":"injury","x":"Hamstring"}}},
+{"path":"rehab_plans/ryan-cole","data":{"secret":"MEDICAL – MUST NOT BE IMPORTED"}},
+{"path":"readiness/2026-12-08","data":{"Ryan Cole":{"score":3}}}
+]}

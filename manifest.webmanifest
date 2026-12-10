@@ -1,0 +1,8 @@
+{
+  "name": "Player Hub",
+  "short_name": "Player Hub",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f2f4f9",
+  "theme_color": "#13286f"
+}
