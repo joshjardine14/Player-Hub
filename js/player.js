@@ -1,6 +1,6 @@
 // Player-facing views. Each returns { html, bind? }.
 import { esc, fmt, nice, niceLong, today, weekStart, addDays, DOW, parseD, initials, barChart, lineChart, avg, $$ } from './util.js';
-import { METRICS, MET, KEY_METRICS } from './metrics.js';
+import { METRICS, MET, KEY_METRICS, GK_MET } from './metrics.js';
 import { squadAvg, totals, weeksOf, squadWeekAvg, rangeRows, diffBadge, nameOf, avgMetrics } from './data.js';
 
 export const PLAYER_TABS = [
@@ -74,13 +74,23 @@ export function home(ctx) {
   };
 }
 
+// Programmes staff have assigned to this player on a date (Gym planner).
+function assignedOn(ctx, date) {
+  const byId = new Map(ctx.cache.gym_programmes.map((p) => [p.id, p]));
+  return (ctx.cache.gym_assign || []).filter((a) => a.player_id === ctx.pid && a.date === date && byId.has(a.programme_id))
+    .map((a) => byId.get(a.programme_id)).sort((a, b) => (a.kind !== 'activation') - (b.kind !== 'activation'));
+}
+const progBody = (p) => `${p.notes ? `<p class="note">${esc(p.notes)}</p>` : ''}<div class="gdays">${(p.days || []).map((d) => `<div class="gday"><header><b>${esc(d.label || (d.date ? niceLong(d.date) : 'Session'))}</b>${d.focus ? `<span class="focus">${esc(d.focus)}</span>` : ''}</header>${exTable(d)}</div>`).join('')}</div>`;
+
 function gymToday(ctx) {
   const t = today();
+  const assigned = assignedOn(ctx, t);
   const progs = ctx.cache.gym_programmes.filter((g) => g.player_id === ctx.pid || g.player_id == null);
   const hits = [];
   for (const p of progs) for (const d of p.days || []) if (d.date === t) hits.push([p, d]);
-  if (!hits.length) return empty(progs.length ? 'Nothing dated for today – check your programmes on the Gym tab.' : 'No gym programme yet.');
-  return hits.map(([p, d]) => `<h4>${esc(p.title)}</h4>${exTable(d)}`).join('');
+  if (!assigned.length && !hits.length) return empty(progs.length ? 'No gym session set for today – check your programmes on the Gym tab.' : 'No gym programme yet.');
+  return assigned.map((p) => `<h4>${esc(p.title)}${p.kind === 'activation' ? ' <span class="pill">Activation</span>' : ''}</h4>${progBody(p)}`).join('')
+    + hits.map(([p, d]) => `<h4>${esc(p.title)}</h4>${exTable(d)}`).join('');
 }
 
 function exTable(d) {
@@ -89,10 +99,25 @@ function exTable(d) {
 }
 
 // ------------------------------------------------------------ Sessions
+// Goalkeeper sheet data (only shown to keepers who have some).
+function gkCard(ctx) {
+  const rows = (ctx.ix.gk || []).filter((g) => g.player_id === ctx.pid).slice().reverse();
+  if (!rows.length) return '';
+  const keys = ['dur', 'dist', 'dives', 'dload', 'divl', 'divc', 'divr', 'jumps', 'ttf', 'expl'].filter((k) => rows.some((r) => r.metrics?.[k] !== undefined));
+  const recent = rows.filter((r) => r.date > addDays(today(), -28));
+  const av = Object.fromEntries(keys.map((k) => [k, avg(recent.map((r) => r.metrics?.[k]))]));
+  return `<section class="card"><div class="ch"><h3>Goalkeeper sessions</h3><span>${rows.length} recorded</span></div>
+    <div class="tblw"><table class="tbl compact"><thead><tr><th>Date</th><th>Session</th>${keys.map((k) => `<th class="n" title="${esc(GK_MET[k].label)}">${esc(GK_MET[k].short)}</th>`).join('')}</tr></thead><tbody>
+    ${recent.length ? `<tr class="avg"><th colspan="2">Your 4-week average</th>${keys.map((k) => `<td class="n">${fmt(av[k], GK_MET[k].dp)}</td>`).join('')}</tr>` : ''}
+    ${rows.slice(0, 20).map((r) => `<tr><th>${esc(nice(r.date))}</th><td>${mdTag(r.md)} ${esc(r.title || '')}</td>${keys.map((k) => `<td class="n">${fmt(r.metrics?.[k], GK_MET[k].dp)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div></section>`;
+}
+
 export function sessions(ctx) {
   const st = ctx.state;
   const mine = myGps(ctx).filter((g) => g.kind === 'train').reverse();
-  if (!mine.length) return { html: empty('No training sessions recorded yet.') };
+  const gk = gkCard(ctx);
+  if (!mine.length) return { html: gk || empty('No training sessions recorded yet.') };
   const sel = mine.find((g) => g.date === st.sel) || mine[0];
   const sa = squadAvg(ctx.ix, sel.date, 'train');
   const prev = mine.filter((g) => g.date < sel.date && g.date >= addDays(sel.date, -28) && (!sel.md || g.md === sel.md));
@@ -111,7 +136,7 @@ export function sessions(ctx) {
           ${lineChart(trend.map((g) => ({ label: nice(g.date), v: g.metrics[metric] ?? null })), { compare: trend.map((g) => ({ v: squadAvg(ctx.ix, g.date, 'train')[metric] })), dp: MET[metric].dp, unit: MET[metric].unit, aria: `${MET[metric].label} over recent sessions` })}
           <p class="legend"><i class="lk me"></i>You <i class="lk sq"></i>Squad average</p>
         </section>
-      </div></div>`,
+      </div></div>${gk}`,
   };
 }
 
@@ -187,9 +212,27 @@ function libCard(p, open) {
     ${p.notes ? `<p class="note">${esc(p.notes)}</p>` : ''}
     <div class="gdays">${(p.days || []).map((d) => `<div class="gday"><header><b>${esc(d.label || 'Session')}</b>${d.focus ? `<span class="focus">${esc(d.focus)}</span>` : ''}</header>${exTable(d)}</div>`).join('')}</div></details>`;
 }
+// The player's gym week from the planner: pick a day to see its session.
+function gymWeek(ctx) {
+  const st = ctx.state;
+  const t = today();
+  const ws = st.gws || weekStart(t);
+  const dates = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+  const per = dates.map((d) => assignedOn(ctx, d));
+  const any = (ctx.cache.gym_assign || []).some((a) => a.player_id === ctx.pid);
+  if (!any) return '';
+  const sel = dates.includes(st.gday) ? st.gday : dates.includes(t) && per[dates.indexOf(t)].length ? t : dates[per.findIndex((x) => x.length)] || (dates.includes(t) ? t : dates[0]);
+  const si = dates.indexOf(sel);
+  return `<section class="card gymwk"><div class="ch"><h3>Your gym week</h3><span><button class="lnk" data-gw="${addDays(ws, -7)}" aria-label="Previous week">←</button> w/c ${esc(nice(ws))} <button class="lnk" data-gw="${addDays(ws, 7)}" aria-label="Next week">→</button></span></div>
+    <div class="gwk">${dates.map((d, i) => `<button class="gwd${d === sel ? ' on' : ''}${d === t ? ' today' : ''}${per[i].length ? '' : ' none'}" data-gd="${d}"><span>${DOW[i]}</span><b>${esc(nice(d))}</b><i>${per[i].length ? per[i].map((p) => esc(p.title)).join('<br>') : 'No gym'}</i></button>`).join('')}</div>
+    ${per[si].length ? per[si].map((p) => `<div class="gwsel"><div class="ch"><h3>${esc(p.title)}</h3><span>${esc(niceLong(sel))}${p.kind === 'activation' ? ' · Activation' : ''}</span></div>${progBody(p)}</div>`).join('') : `<p class="muted">No gym session on ${esc(niceLong(sel))}.</p>`}
+  </section>`;
+}
+
 export function gym(ctx) {
   const all = ctx.cache.gym_programmes.filter((g) => g.player_id === ctx.pid || g.player_id == null);
   if (!all.length) return { html: empty('No gym programme has been set for you yet.') };
+  const week = gymWeek(ctx);
   const lib = all.filter(isLib);
   const progs = all.filter((p) => !isLib(p))
     .sort((a, b) => (a.player_id == null) - (b.player_id == null) || String(b.start_date || '').localeCompare(String(a.start_date || '')));
@@ -199,7 +242,7 @@ export function gym(ctx) {
   const showAll = ctx.state.all;
   const section = (title, sub, list, open) => list.length ? `<div class="ch gsec"><h3>${esc(title)}</h3><span>${esc(sub)}</span></div>${list.map((p) => libCard(p, open)).join('')}` : '';
   return {
-    html: section('Your programmes', 'Set just for you', mineLib, true) + progs.map((p) => {
+    html: week + section('Your programmes', 'Set just for you', mineLib, !week) + progs.map((p) => {
       const dated = (p.days || []).filter((d) => d.date);
       const undated = (p.days || []).filter((d) => !d.date);
       const upcoming = dated.filter((d) => d.date >= addDays(t, -1));
@@ -212,7 +255,11 @@ export function gym(ctx) {
       </section>`;
     }).join('') + section('Squad programmes', 'Tap a programme to open it', squadLib.filter((p) => p.kind !== 'activation'), false)
       + section('Activation & prep', 'Tap to open', squadLib.filter((p) => p.kind === 'activation'), false),
-    bind(root) { root.querySelector('[data-act=gymall]')?.addEventListener('click', () => { ctx.state.all = true; ctx.rerender(); }); },
+    bind(root) {
+      root.querySelector('[data-act=gymall]')?.addEventListener('click', () => { ctx.state.all = true; ctx.rerender(); });
+      $$('[data-gd]', root).forEach((b) => b.addEventListener('click', () => { ctx.state.gday = b.dataset.gd; ctx.rerender(); }));
+      $$('[data-gw]', root).forEach((b) => b.addEventListener('click', () => { ctx.state.gws = b.dataset.gw; ctx.state.gday = null; ctx.rerender(); }));
+    },
   };
 }
 

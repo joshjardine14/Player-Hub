@@ -40,6 +40,43 @@ export const COLUMN_GUESS = {
   result: ['Result'],
 };
 
+// Goalkeeper sheet ("GK Data") – kept separate from the outfield numbers.
+export const GK_METRICS = [
+  { k: 'dur', label: 'Duration', short: 'Mins', unit: 'min', dp: 0, col: ['Total Duration'] },
+  { k: 'dist', label: 'Total distance', short: 'Distance', unit: 'm', dp: 0, col: ['Total Distance'] },
+  { k: 'dives', label: 'Dives', short: 'Dives', unit: '', dp: 0, col: ['Total Dive Count'] },
+  { k: 'dload', label: 'Dive load', short: 'Dive load', unit: '', dp: 0, col: ['Total Dive Load'] },
+  { k: 'divl', label: 'Dives left', short: 'Left', unit: '', dp: 0, col: ['Dive Left Count'] },
+  { k: 'divc', label: 'Dives centre', short: 'Centre', unit: '', dp: 0, col: ['Dive Centre Count'] },
+  { k: 'divr', label: 'Dives right', short: 'Right', unit: '', dp: 0, col: ['Dive Right Count'] },
+  { k: 'jumps', label: 'Jumps', short: 'Jumps', unit: '', dp: 0, col: ['Total Jump Count (GK)'] },
+  { k: 'ttf', label: 'Average time to feet', short: 'Time to feet', unit: 's', dp: 2, col: ['Average Time To Feet'] },
+  { k: 'expl', label: 'Explosive efforts', short: 'Explosive', unit: '', dp: 0, col: ['Explosive Efforts (GK)'] },
+  { k: 'acc', label: 'Accelerations', short: 'Accels', unit: '', dp: 0, col: ['Accelerations', 'High Accelerations'] },
+  { k: 'dec', label: 'Decelerations', short: 'Decels', unit: '', dp: 0, col: ['Decelerations', 'High Decelerations'] },
+];
+export const GK_MET = Object.fromEntries(GK_METRICS.map((m) => [m.k, m]));
+
+// One whole-session row per keeper (Period Name "Session"), else the first row.
+export function gkTotals(headers, rows) {
+  const H = headers.map((h) => String(h).trim().toLowerCase());
+  const at = (names) => { for (const n of names) { const i = H.indexOf(n.toLowerCase()); if (i >= 0) return i; } return -1; };
+  const iN = at(['Name', 'Player Name']), iP = at(['Period Name']), iMd = at(['Session Type (MD)']), iTh = at(['Session Theme']);
+  const by = new Map();
+  for (const r of rows) {
+    const name = iN >= 0 ? String(r[iN] ?? '').trim() : '';
+    if (!name) continue;
+    const whole = iP < 0 || String(r[iP] ?? '').trim().toLowerCase() === 'session';
+    if (!by.has(name) || (whole && !by.get(name).whole)) by.set(name, { r, whole });
+  }
+  return [...by.entries()].map(([name, { r }]) => {
+    const metrics = {};
+    for (const m of GK_METRICS) { const i = at(m.col); const v = i >= 0 ? num(r[i]) : null; if (v !== null) metrics[m.k] = v; }
+    if (metrics.dur !== undefined && metrics.dur > 400) metrics.dur = metrics.dur / 60;
+    return { name, metrics, md: iMd >= 0 ? String(r[iMd] ?? '').trim() : '', theme: iTh >= 0 ? String(r[iTh] ?? '').trim() : '' };
+  });
+}
+
 export function guessColumns(headers) {
   const norm = (s) => String(s).trim().toLowerCase();
   const H = headers.map(norm);

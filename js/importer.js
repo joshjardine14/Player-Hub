@@ -5,12 +5,16 @@
 // SAFETY: this is an ALLOW-LIST. Only the collections named in READERS are
 // ever read. Injury, availability, rehab, readiness, medical notes and
 // anything else in the export are ignored completely.
-import { guessColumns, sessionTotals } from './metrics.js';
+import { guessColumns, sessionTotals, gkTotals } from './metrics.js';
+
+// Same name fixes as the dashboard's GPS sync.
+const ALIAS = { 'Josef Bursik': 'Joe Bursik', 'Finley Fraser': 'Finlay Fraser' };
 import { toISODate, slug, addDays, num } from './util.js';
 
 export const IMPORT_GROUPS = [
   { k: 'gps', label: 'Training GPS', from: 'gps_train' },
   { k: 'match', label: 'Match GPS & results', from: 'gps_match' },
+  { k: 'gk', label: 'Goalkeeper GPS (dives, jumps…)', from: 'gps_gk' },
   { k: 'library', label: 'Gym library – squad & individual programmes', from: 'gym_prog' },
   { k: 'gym', label: 'Dated gym plans (per player, by day)', from: 'gym_plans' },
   { k: 'tests', label: 'Testing (CMJ, 2km TT, ISO, body weight…)', from: 'tests' },
@@ -20,7 +24,7 @@ export const IMPORT_GROUPS = [
   { k: 'numbers', label: 'Squad numbers', from: 'squad' },
   { k: 'photos', label: 'Player photos & opponent badges', from: 'squad/photos, opp_logos + the photos file' },
 ];
-const ALLOWED = new Set(['gps_train', 'gps_match', 'gym_plans', 'gym_prog', 'tests', 'skinfolds', 'nut_diet', 'nut_supp', 'nut_cfg', 'wk_sched', 'squad', 'opp_logos']);
+const ALLOWED = new Set(['gps_train', 'gps_match', 'gps_gk', 'gym_plans', 'gym_prog', 'tests', 'skinfolds', 'nut_diet', 'nut_supp', 'nut_cfg', 'wk_sched', 'squad', 'opp_logos']);
 
 // The dashboard's photo used behind its headers.
 export const HERO_BLOB = 'f3fccab6d33630fd6250edd7dfab6b94';
@@ -104,7 +108,7 @@ export function readDashboardExport(json) {
       if (!date) continue;
       const totals = sessionTotals(data.cols, data.rows);
       for (const t of totals) {
-        const name = cleanName(t.name);
+        const name = cleanName(ALIAS[t.name] || t.name);
         out.names.add(name);
         out.gps.push({ name, date, kind, md: kind === 'match' ? 'MD' : t.md || null, title: kind === 'match' ? (t.opponent || 'Match') : (t.theme || 'Training'), metrics: t.metrics });
       }
@@ -115,6 +119,18 @@ export function readDashboardExport(json) {
         const venue = /\(H\)/.test(opp) ? 'Home' : /\(A\)/.test(opp) ? 'Away' : null;
         out.matches.push({ date, opponent: opp.replace(/\s*\((H|A)\)\s*$/, ''), competition: t.competition || null, venue, score: t.score || null, result: ['W', 'D', 'L'].includes(res) ? res : null });
       }
+    }
+  }
+
+  // ---- Goalkeeper GPS: one doc per day; kept apart from outfield numbers ----
+  for (const { id, data } of coll.gps_gk || []) {
+    if (!Array.isArray(data.cols) || !Array.isArray(data.rows)) continue;
+    const date = toISODate(data.d || id);
+    if (!date) continue;
+    for (const t of gkTotals(data.cols, data.rows)) {
+      const name = cleanName(ALIAS[t.name] || t.name);
+      out.names.add(name);
+      out.gps.push({ name, date, kind: 'gk', md: t.md || null, title: t.theme || 'Goalkeeper session', metrics: t.metrics });
     }
   }
 
@@ -257,6 +273,7 @@ export function planImport(parsed, cache, groups) {
     plan.gps.push(...parsed.gps.filter((g) => g.kind === 'match').map((g) => ({ player_id: pid(g.name), date: g.date, kind: g.kind, md: g.md, title: g.title, metrics: g.metrics })));
     plan.matches.push(...parsed.matches);
   }
+  if (on('gk')) plan.gps.push(...parsed.gps.filter((g) => g.kind === 'gk').map((g) => ({ player_id: pid(g.name), date: g.date, kind: 'gk', md: g.md, title: g.title, metrics: g.metrics })));
   if (on('gym')) plan.gym_programmes.push(...parsed.gym.map((g) => ({ id: srcId('gym_programmes', g.src), src: g.src, player_id: pid(g.name), title: g.title, start_date: g.start_date, notes: g.notes, days: g.days, updated_at: new Date().toISOString() })));
   if (on('tests')) plan.tests.push(...parsed.tests.map((t) => ({ player_id: pid(t.name), date: t.date, test: t.test, metrics: t.metrics })));
   if (on('body')) plan.nutrition.push(...parsed.body.map((b) => ({ id: srcId('nutrition', b.src), src: b.src, player_id: pid(b.name), date: b.date, kind: b.kind, title: b.title, data: b.data })));
@@ -282,19 +299,58 @@ export function readGpsCsv(rows) {
   return { headers, rows: body, map: guessColumns(headers) };
 }
 
-// ---- Testing CSV: Name, Date, Test, then any metric columns ----
-export function readTestsCsv(rows) {
-  const headers = rows[0].map((h) => String(h).trim());
-  const low = headers.map((h) => h.toLowerCase());
-  const iN = low.findIndex((h) => ['name', 'player', 'player name', 'athlete'].includes(h));
-  const iD = low.findIndex((h) => ['date', 'test date'].includes(h));
-  const iT = low.findIndex((h) => ['test', 'test type', 'type'].includes(h));
-  if (iN < 0 || iD < 0) throw new Error('The CSV needs at least "Name" and "Date" columns (plus "Test", or choose one).');
-  return rows.slice(1).map((r) => {
-    const metrics = {};
-    headers.forEach((h, i) => { if (i === iN || i === iD || i === iT) return; const v = r[i]; if (v === undefined || String(v).trim() === '') return; const n = num(v); metrics[h] = n === null ? String(v).trim() : n; });
-    return { name: cleanName(r[iN]), date: toISODate(r[iD]), test: iT >= 0 ? String(r[iT] || '').trim() : '', metrics };
-  }).filter((t) => t.name && t.date && Object.keys(t.metrics).length);
+// ---- Testing files (CSV, or one Excel sheet per test) ----
+// Finds the header row (first row with a name column), the date column and
+// an optional test column; every other column is a result. Works with the
+// dashboard's testing database, VALD ForceDecks / ForceFrame / NordBord
+// exports and simple Name, Date, Test, … sheets.
+const T_NAME = ['name', 'player', 'player name', 'athlete', 'athlete name', 'full name'];
+const T_DATE = ['__date', 'date', 'test date', 'date utc', 'session date', 'testdate', 'recorded date'];
+const T_TEST = ['__type', 'test', 'test type', 'test name', 'type', 'testtype'];
+const T_SKIP = new Set(['time', 'time utc', 'meso', 'external id', 'externalid', 'group', 'groups', 'tags', 'position', 'team', 'id', 'athlete id', 'profile id', 'device', 'mode', 'notes', 'comment', 'comments', 'trial', 'reps', 'excluded', 'tested by', 'category', 'sport', 'squad', 'week', 'day', 'month', 'year']);
+
+// Day/month order for text dates: US if any first part is a month and some second part > 12.
+function dateOrder(vals) {
+  let uk = 0, us = 0;
+  for (const v of vals) { const m = String(v ?? '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-]\d{2,4}/); if (!m) continue; if (+m[1] > 12) uk++; else if (+m[2] > 12) us++; }
+  return us > uk ? 'us' : 'uk';
 }
+const tDate = (v, order) => {
+  const s = String(v ?? '').trim();
+  const m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
+  if (m && order === 'us') return toISODate(`${m[2]}/${m[1]}/${m[3]}`);
+  return toISODate(s);
+};
+
+export function readTestsTable(rows, fallbackTest = '') {
+  const norm = (h) => String(h ?? '').trim().toLowerCase();
+  const hi = rows.slice(0, 15).findIndex((r) => r && r.some((h) => T_NAME.includes(norm(h))));
+  if (hi < 0) throw new Error(`${fallbackTest ? `“${fallbackTest}”: ` : ''}couldn’t find a header row with a “Name” column.`);
+  const headers = rows[hi].map((h) => String(h ?? '').trim());
+  const low = headers.map(norm);
+  const iN = low.findIndex((h) => T_NAME.includes(h));
+  const iD = T_DATE.map((d) => low.indexOf(d)).find((i) => i >= 0) ?? -1;
+  const iT = T_TEST.map((d) => low.indexOf(d)).find((i) => i >= 0) ?? -1;
+  if (iD < 0) throw new Error(`${fallbackTest ? `“${fallbackTest}”: ` : ''}needs a “Date” column.`);
+  const body = rows.slice(hi + 1).filter((r) => r && String(r[iN] ?? '').trim());
+  const order = dateOrder(body.map((r) => r[iD]));
+  const out = [];
+  for (const r of body) {
+    const metrics = {};
+    headers.forEach((h, i) => {
+      if (!h || i === iN || i === iD || i === iT || T_SKIP.has(low[i]) || /^column\d+$/i.test(h)) return;
+      const v = r[i];
+      if (v === undefined || v === null || String(v).trim() === '') return;
+      const n = num(v);
+      metrics[h] = n === null ? String(v).trim() : n;
+    });
+    const test = (iT >= 0 ? String(r[iT] ?? '').trim() : '') || fallbackTest;
+    const name = cleanName(ALIAS[cleanName(r[iN])] || r[iN]);
+    const date = tDate(r[iD], order);
+    if (name && date && Object.keys(metrics).length) out.push({ name, date, test, metrics });
+  }
+  return out;
+}
+export const readTestsCsv = (rows, fallback = '') => readTestsTable(rows, fallback);
 
 export { addDays };

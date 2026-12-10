@@ -4,13 +4,15 @@
 import { CONFIG } from '../config.js';
 import { makeDemoData } from './demo.js';
 
-export const TABLES = ['players', 'player_logins', 'staff', 'gps', 'matches', 'schedule', 'gym_programmes', 'tests', 'nutrition', 'reports'];
+export const TABLES = ['players', 'player_logins', 'staff', 'gps', 'matches', 'schedule', 'gym_programmes', 'gym_assign', 'tests', 'nutrition', 'reports'];
+// Tables added in later updates: if their SQL hasn't been run yet the app still loads.
+export const OPTIONAL = new Set(['gym_assign']);
 
 // Conflict keys used when saving (must match the unique keys in schema.sql)
 export const KEYS = {
   players: 'name', player_logins: 'player_id', staff: 'email', gps: 'player_id,date,kind',
   matches: 'date', schedule: 'week_start', gym_programmes: 'id', tests: 'player_id,date,test',
-  nutrition: 'id', reports: 'player_id,week_start',
+  nutrition: 'id', reports: 'player_id,week_start', gym_assign: 'player_id,date,programme_id',
 };
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -69,7 +71,7 @@ class LiveStore {
   async upsert(table, rows) {
     // Rows matched on another key never send an id (so an update can't change it);
     // rows matched on id always carry one.
-    if (['gps', 'tests', 'matches', 'reports'].includes(table)) rows = rows.map(({ id, ...r }) => r);
+    if (['gps', 'tests', 'matches', 'reports', 'gym_assign'].includes(table)) rows = rows.map(({ id, ...r }) => r);
     if (['gym_programmes', 'nutrition', 'players'].includes(table)) rows = rows.map((r) => (r.id ? r : { ...r, id: uid() }));
     rows = dedupe(table, rows);
     const saved = [];
@@ -127,7 +129,7 @@ class DemoStore {
     const me = this.as?.player_id;
     if (!me) return [];
     if (['players', 'gps', 'matches', 'schedule'].includes(table)) return rows;
-    if (['tests', 'nutrition'].includes(table)) return rows.filter((r) => r.player_id === me);
+    if (['tests', 'nutrition', 'gym_assign'].includes(table)) return rows.filter((r) => r.player_id === me);
     if (['gym_programmes', 'reports'].includes(table)) return rows.filter((r) => r.player_id === me || r.player_id == null);
     return [];
   }
@@ -165,6 +167,7 @@ class DemoStore {
     const gone = list.filter(hit);
     this.db[table] = list.filter((r) => !hit(r));
     if (table === 'players') for (const p of gone) for (const t of TABLES) if (t !== 'players') this.db[t] = (this.db[t] || []).filter((r) => r.player_id !== p.id);
+    if (table === 'gym_programmes') { const ids = new Set(gone.map((g) => g.id)); this.db.gym_assign = (this.db.gym_assign || []).filter((a) => !ids.has(a.programme_id)); }
     this.save();
   }
 }

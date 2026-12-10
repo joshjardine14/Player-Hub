@@ -5,10 +5,13 @@ import { avg, weekStart, today, addDays } from './util.js';
 export function index(cache) {
   const players = [...cache.players].sort((a, b) => (a.number ?? 999) - (b.number ?? 999) || a.name.localeCompare(b.name));
   const pById = new Map(players.map((p) => [p.id, p]));
-  const gps = [...cache.gps].sort((a, b) => a.date.localeCompare(b.date));
+  const all = [...cache.gps].sort((a, b) => a.date.localeCompare(b.date));
+  // Goalkeeper-sheet rows are kept apart so they never mix into outfield averages.
+  const gps = all.filter((g) => g.kind !== 'gk');
+  const gk = all.filter((g) => g.kind === 'gk');
   const byDay = new Map(); // date|kind -> rows
-  for (const g of gps) { const k = `${g.date}|${g.kind}`; if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(g); }
-  return { players, pById, gps, byDay };
+  for (const g of all) { const k = `${g.date}|${g.kind}`; if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(g); }
+  return { players, pById, gps, gk, byDay };
 }
 
 export const nameOf = (ix, id) => ix.pById.get(id)?.name || 'Unknown player';

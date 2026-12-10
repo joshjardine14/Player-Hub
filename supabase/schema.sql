@@ -39,7 +39,7 @@ create table if not exists public.gps (
   id        uuid primary key default gen_random_uuid(),
   player_id uuid not null references public.players(id) on delete cascade,
   date      date not null,
-  kind      text not null default 'train' check (kind in ('train','match')),
+  kind      text not null default 'train' check (kind in ('train','match','gk')),
   md        text,
   title     text,
   metrics   jsonb not null default '{}'::jsonb,
@@ -216,6 +216,26 @@ create policy "media staff delete" on storage.objects for delete to authenticate
 drop policy if exists "media member list" on storage.objects;
 create policy "media member list" on storage.objects for select to authenticated
   using (bucket_id = 'media' and public.is_member());
+
+-- ---------- Daily gym assignments (update 3) --------------------------
+create table if not exists public.gym_assign (
+  id            uuid primary key default gen_random_uuid(),
+  player_id     uuid not null references public.players(id) on delete cascade,
+  date          date not null,
+  programme_id  uuid not null references public.gym_programmes(id) on delete cascade,
+  note          text,
+  created_at    timestamptz not null default now(),
+  unique (player_id, date, programme_id)
+);
+create index if not exists gym_assign_date on public.gym_assign(date);
+alter table public.gym_assign enable row level security;
+drop policy if exists staff_all on public.gym_assign;
+create policy staff_all on public.gym_assign for all to authenticated
+  using (public.is_staff()) with check (public.is_staff());
+drop policy if exists own_read on public.gym_assign;
+create policy own_read on public.gym_assign for select to authenticated
+  using (player_id = public.my_player_id());
+grant select, insert, update, delete on public.gym_assign to authenticated;
 
 -- ---------- First staff member ----------------------------------------
 -- Replace the email below with the one YOU will log in with, then run

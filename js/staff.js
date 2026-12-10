@@ -1,13 +1,14 @@
 // Staff hub views. Each returns { html, bind? }. All writes go through ctx.save / ctx.del.
 import { esc, fmt, nice, niceLong, today, weekStart, addDays, DOW, parseCSV, toISODate, num, toast, $, $$ } from './util.js';
 import { METRICS, MET, COLUMN_GUESS, sessionTotals } from './metrics.js';
-import { readDashboardExport, planImport, IMPORT_GROUPS, readGpsCsv, readTestsCsv, readFilesExport, photoPlan, b64ToBlob } from './importer.js';
+import { readDashboardExport, planImport, IMPORT_GROUPS, readGpsCsv, readTestsTable, readFilesExport, photoPlan, b64ToBlob } from './importer.js';
 import { totals, nameOf } from './data.js';
+import { readGpsWorkbook, readTableWorkbook } from './excel.js';
 import { scheduleStrip, avatar } from './player.js';
 
 export const STAFF_TABS = [
   ['overview', 'Overview'], ['players', 'Players'], ['import', 'Import from dashboard'], ['gps', 'GPS upload'],
-  ['gym', 'Gym programmes'], ['schedule', 'Schedule'], ['matches', 'Matches'], ['tests', 'Testing'],
+  ['gym', 'Gym programmes'], ['gymplan', 'Gym planner'], ['schedule', 'Schedule'], ['matches', 'Matches'], ['tests', 'Testing'],
   ['nutrition', 'Nutrition'], ['reports', 'Weekly comments'], ['access', 'Staff access'],
 ];
 
@@ -109,7 +110,7 @@ export function importer(ctx) {
   const st = ctx.state;
   const p = st.parsed;
   const counts = p && {
-    gps: p.gps.filter((g) => g.kind === 'train').length, match: p.gps.filter((g) => g.kind === 'match').length + ' rows / ' + p.matches.length + ' matches',
+    gps: p.gps.filter((g) => g.kind === 'train').length, match: p.gps.filter((g) => g.kind === 'match').length + ' rows / ' + p.matches.length + ' matches', gk: p.gps.filter((g) => g.kind === 'gk').length,
     gym: p.gym.length, tests: p.tests.length, body: p.body.length, nutrition: p.nutrition.length, schedule: p.schedule.length, numbers: Object.keys(p.numbers).length,
     library: `${p.library.filter((g) => !g.name).length} squad + ${p.library.filter((g) => g.name).length} individual`,
     photos: `${Object.keys(p.photos).length} player photos, ${Object.keys(p.logos).length} badges${st.files ? '' : ' (needs the photos file too)'}`,
@@ -193,7 +194,20 @@ export function importer(ctx) {
   };
 }
 
-// ------------------------------------------------------------ GPS CSV upload
+// ------------------------------------------------------------ GPS upload (Excel database or CSV)
+// Rows to save from the GPS workbook, limited to the chosen sheets and start date.
+function xlPlanFor(ctx, xl) {
+  const groups = xl.kinds.map((k) => (k === 'train' ? 'gps' : k));
+  const plan = planImport(xl.parsed, ctx.cache, groups);
+  if (xl.from) {
+    plan.gps = plan.gps.filter((g) => g.date >= xl.from);
+    plan.matches = plan.matches.filter((m) => m.date >= xl.from);
+    const used = new Set(plan.gps.map((g) => g.player_id));
+    plan.players = plan.players.filter((p) => used.has(p.id));
+  }
+  return plan;
+}
+
 export function gps(ctx) {
   const st = ctx.state;
   const up = st.upload;
@@ -202,11 +216,28 @@ export function gps(ctx) {
   if (up) {
     preview = sessionTotals(up.headers, up.rows, up.map);
   }
-  const days = [...new Set(ctx.ix.gps.map((g) => `${g.date}|${g.kind}`))].sort().reverse().slice(0, 30);
+  const days = [...ctx.ix.byDay.keys()].sort().reverse().slice(0, 30);
   const sel = (k) => `<select class="in" data-map="${k}"><option value="-1">— none —</option>${up.headers.map((h, i) => `<option value="${i}"${up.map[k] === i ? ' selected' : ''}>${esc(h)}</option>`).join('')}</select>`;
   const dateCol = up && up.map.date >= 0 ? toISODate(up.rows[0]?.[up.map.date]) : null;
+  const xl = st.xl;
+  const xlPlan = xl ? xlPlanFor(ctx, xl) : null;
+  const KLAB = { train: 'Training', match: 'Match', gk: 'Goalkeeper' };
   return {
-    html: `<section class="card"><h3>Upload a GPS export (CSV)</h3>
+    html: `<section class="card"><h3>Upload the GPS database (Excel)</h3>
+      <p class="hint">Choose your <b>GPS DATABASE.xlsx</b> data dump. It reads the <b>Raw GPS</b> (training), <b>Match Data</b> and <b>GK Data</b> sheets the same way your dashboard does, including its date fixes. Days already here are updated, so you can upload the whole file every time.</p>
+      <label class="file btn pri">Choose Excel file<input type="file" id="gx-file" accept=".xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label> ${xl ? `<span class="muted">${esc(xl.fileName)}</span>` : ''}
+      ${xl ? `<div class="tblw"><table class="tbl compact"><thead><tr><th>Sheet</th><th class="n">Rows</th><th class="n">Days</th><th>From</th><th>To</th></tr></thead><tbody>
+        ${Object.keys({ 'Raw GPS': 1, 'Match Data': 1, 'GK Data': 1 }).map((s) => { const v = xl.summary[s]; return `<tr><th>${esc(s)}</th>${v ? `<td class="n">${v.rows}</td><td class="n">${v.days}</td><td>${esc(v.first ? nice(v.first) : '–')}</td><td>${esc(v.last ? nice(v.last) : '–')}</td>` : '<td colspan="4" class="muted">Sheet not found</td>'}</tr>`; }).join('')}
+      </tbody></table></div>
+      <div class="form"><label>Import days from<input class="in" type="date" id="gx-from" value="${esc(xl.from || '')}"></label>
+        <label class="ck"><input type="checkbox" data-gx="train"${xl.kinds.includes('train') ? ' checked' : ''}><span>Training</span></label>
+        <label class="ck"><input type="checkbox" data-gx="match"${xl.kinds.includes('match') ? ' checked' : ''}><span>Matches &amp; results</span></label>
+        <label class="ck"><input type="checkbox" data-gx="gk"${xl.kinds.includes('gk') ? ' checked' : ''}><span>Goalkeepers</span></label></div>
+      <p class="hint">Leave the date empty to import everything. ${xlPlan.gps.length} player-sessions and ${xlPlan.matches.length} match results will be saved.${xlPlan.players.length ? ` <b>${xlPlan.players.length} new name(s)</b> will be added as players: ${esc(xlPlan.players.map((p) => p.name).join(', '))}.` : ''}</p>
+      ${xl.warnings.length ? `<details class="map"><summary>${xl.warnings.length} date note(s)</summary><ul class="hint">${xl.warnings.slice(0, 30).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}
+      <div class="row wrap"><button class="btn pri" id="gx-save"${xlPlan.gps.length ? '' : ' disabled'}>Import GPS</button> <button class="btn" id="gx-cancel">Cancel</button> <span class="muted" id="gx-msg"></span></div>` : ''}
+    </section>
+    <section class="card"><h3>Or upload a single GPS export (CSV)</h3>
       <p class="hint">Works with a Catapult OpenField CSV export (the same columns your dashboard uses), and most other GPS CSVs – you can match the columns below. Upload one day at a time.</p>
       <label class="file btn pri">Choose CSV<input type="file" id="gps-file" accept=".csv,text/csv"></label> ${up ? `<span class="muted">${esc(up.fileName)} · ${up.rows.length} rows</span>` : ''}
     </section>
@@ -233,9 +264,39 @@ export function gps(ctx) {
       <button class="btn pri" id="gps-save">Save ${preview.length} players’ data</button> <button class="btn" id="gps-cancel">Cancel</button>
     </section>` : ''}
     <section class="card"><h3>Recent GPS days</h3>${days.length ? `<table class="tbl compact"><thead><tr><th>Date</th><th>Type</th><th class="n">Players</th><th class="n">Avg distance</th><th></th></tr></thead><tbody>
-      ${days.map((k) => { const [d, kind] = k.split('|'); const rows = ctx.ix.byDay.get(k) || []; const t = totals(rows); return `<tr><th>${esc(niceLong(d))}</th><td>${kind === 'match' ? 'Match' : 'Training'} ${esc(rows[0]?.md || '')}</td><td class="n">${rows.length}</td><td class="n">${fmt(t.dist / rows.length)}</td><td class="acts"><button class="btn sm warn" data-delday="${esc(k)}">Delete</button></td></tr>`; }).join('')}
+      ${days.map((k) => { const [d, kind] = k.split('|'); const rows = ctx.ix.byDay.get(k) || []; const t = totals(rows); return `<tr><th>${esc(niceLong(d))}</th><td>${KLAB[kind] || kind} ${esc(rows[0]?.md || '')}</td><td class="n">${rows.length}</td><td class="n">${fmt(t.dist / rows.length)}</td><td class="acts"><button class="btn sm warn" data-delday="${esc(k)}">Delete</button></td></tr>`; }).join('')}
       </tbody></table>` : '<p class="muted">None yet.</p>'}</section>`,
     bind(root) {
+      $('#gx-file', root).addEventListener('change', async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const lab = e.target.closest('label'); lab.classList.add('dis'); const t0 = lab.firstChild.textContent; lab.firstChild.textContent = 'Reading…';
+        try {
+          const r = await readGpsWorkbook(f);
+          if (!r.found.length) throw new Error(`No "Raw GPS", "Match Data" or "GK Data" sheet in this file (found: ${(r.sheetNames || []).join(', ') || 'none'}).`);
+          const parsed = readDashboardExport({ format: 'ssm-export', version: 1, docs: r.docs });
+          st.xl = { fileName: f.name, parsed, summary: r.summary, warnings: r.warnings, from: '', kinds: ['train', 'match', 'gk'] };
+          ctx.rerender();
+        } catch (err) { console.error(err); toast(/Failed to fetch|import/i.test(err.message) && !/sheet/i.test(err.message) ? 'Could not load the Excel reader – check your internet connection and try again.' : err.message, true); }
+        finally { if (lab.isConnected) { lab.classList.remove('dis'); lab.firstChild.textContent = t0; } }
+      });
+      if (xl) {
+        const keepX = () => { xl.from = val(root, '#gx-from'); xl.kinds = $$('[data-gx]', root).filter((c) => c.checked).map((c) => c.dataset.gx); };
+        $('#gx-from', root).addEventListener('change', () => { keepX(); ctx.rerender(); });
+        $$('[data-gx]', root).forEach((c) => c.addEventListener('change', () => { keepX(); ctx.rerender(); }));
+        $('#gx-cancel', root).addEventListener('click', () => { st.xl = null; ctx.rerender(); });
+        $('#gx-save', root).addEventListener('click', (e) => busy(e.target, async () => {
+          keepX();
+          const plan = xlPlanFor(ctx, xl);
+          if (plan.players.length && !confirm(`${plan.players.length} name(s) don’t match an existing player and will be added as new players:\n${plan.players.map((p) => p.name).join(', ')}\n\nContinue?`)) return;
+          const msg = $('#gx-msg', root);
+          for (const t of ['players', 'gps', 'matches']) {
+            if (!plan[t].length) continue;
+            msg.textContent = `Saving ${t} (${plan[t].length})…`;
+            await ctx.save(t, plan[t]);
+          }
+          st.xl = null; toast(`Imported ${plan.gps.length} player-sessions${plan.matches.length ? ` and ${plan.matches.length} match results` : ''}.`); await ctx.reload();
+        }));
+      }
       $('#gps-file', root).addEventListener('change', async (e) => {
         const f = e.target.files[0]; if (!f) return;
         try { const r = readGpsCsv(parseCSV(await f.text())); st.upload = { ...r, fileName: f.name }; st.date = null; st.md = null; st.title = null; ctx.rerender(); }
@@ -325,6 +386,80 @@ export function gymStaff(ctx) {
         const g = read();
         await ctx.save('gym_programmes', ids.map((pid) => ({ ...g, id: undefined, src: null, player_id: pid, updated_at: new Date().toISOString() })));
         toast(`Created ${ids.length} cop${ids.length === 1 ? 'y' : 'ies'}.`); st.edit = null; await ctx.reload();
+      }));
+    },
+  };
+}
+
+// ------------------------------------------------------------ Gym planner: who does which programme on which day
+function gymPlanner(ctx) {
+  const st = ctx.state;
+  st.ws ||= weekStart(today());
+  const ws = st.ws;
+  const dates = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+  const progs = [...ctx.cache.gym_programmes].sort((a, b) => (a.kind === 'activation') - (b.kind === 'activation') || String(a.title).localeCompare(String(b.title)));
+  const pById = new Map(progs.map((p) => [p.id, p]));
+  const asg = (ctx.cache.gym_assign || []).filter((a) => a.date >= ws && a.date <= dates[6] && pById.has(a.programme_id));
+  const cell = new Map();
+  for (const a of asg) { const k = `${a.player_id}|${a.date}`; if (!cell.has(k)) cell.set(k, []); cell.get(k).push(a); }
+  const players = ctx.ix.players.filter((p) => p.active !== false);
+  const sch = ctx.cache.schedule.find((s) => s.week_start === ws);
+  const label = (p) => `${p.title}${p.kind === 'activation' ? ' (activation)' : ''}`;
+  const optsFor = (pid) => {
+    const mine = progs.filter((p) => p.player_id === pid), squad = progs.filter((p) => !p.player_id);
+    const grp = (lab, list) => (list.length ? `<optgroup label="${esc(lab)}">${list.map((p) => `<option value="${esc(p.id)}">${esc(label(p))}</option>`).join('')}</optgroup>` : '');
+    return `<option value="">+ Add</option>${pid ? grp('Their programmes', mine) : ''}${grp('Squad programmes', squad)}`;
+  };
+  const chip = (a) => { const p = pById.get(a.programme_id); return `<span class="gchip${p.kind === 'activation' ? ' act' : ''}" title="${esc(label(p))}">${esc(p.title)}<button class="x" data-unasg="${esc(a.id)}" aria-label="Remove ${esc(p.title)}">×</button></span>`; };
+  const total = asg.length;
+  return {
+    html: `<section class="card"><div class="ch"><h3>Gym planner</h3><span>${total} session${total === 1 ? '' : 's'} assigned this week</span></div>
+      <p class="hint">Pick a programme for each player on each day. Players see it on their Home screen that day and in their Gym tab. Use the <b>Whole squad</b> row to give everyone the same session.</p>
+      <div class="row wrap"><button class="btn" id="gp-prev">← Previous week</button><b class="wkl">w/c ${esc(niceLong(ws))}</b><button class="btn" id="gp-next">Next week →</button><button class="btn" id="gp-today">This week</button><span class="grow"></span><button class="btn" id="gp-copy">Copy previous week</button><button class="btn warn" id="gp-clear"${total ? '' : ' disabled'}>Clear week</button></div>
+      ${progs.length ? `<div class="tblw gpw"><table class="tbl gplan"><thead><tr><th>Player</th>${dates.map((d, i) => { const day = sch?.days?.[i]; return `<th><span class="dn">${DOW[i]} ${esc(nice(d))}</span>${day?.md || day?.title ? `<small>${esc([day.md, day.title].filter(Boolean).join(' · '))}</small>` : ''}</th>`; }).join('')}</tr></thead><tbody>
+        <tr class="squad"><th>Whole squad</th>${dates.map((d) => `<td><select class="in sm" data-squad="${d}" aria-label="Give the whole squad a programme on ${esc(nice(d))}">${optsFor(null)}</select>${asg.some((a) => a.date === d) ? `<button class="lnk sm" data-clearday="${d}">Clear day</button>` : ''}</td>`).join('')}</tr>
+        ${players.map((p) => `<tr><th>${esc(p.name)}</th>${dates.map((d) => `<td>${(cell.get(`${p.id}|${d}`) || []).map(chip).join('')}<select class="in sm" data-asg="${esc(p.id)}|${d}" aria-label="Add a programme for ${esc(p.name)} on ${esc(nice(d))}">${optsFor(p.id)}</select></td>`).join('')}</tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">No gym programmes yet. Import them from the dashboard or create one under Gym programmes first.</p>'}
+    </section>`,
+    bind(root) {
+      const go = (w) => { st.ws = w; ctx.rerender(); };
+      $('#gp-prev', root).addEventListener('click', () => go(addDays(ws, -7)));
+      $('#gp-next', root).addEventListener('click', () => go(addDays(ws, 7)));
+      $('#gp-today', root).addEventListener('click', () => go(weekStart(today())));
+      const friendly = (e) => { throw new Error(/gym_assign|relation|schema cache/i.test(e.message) ? 'The database isn’t ready for the gym planner yet – run supabase/update-3-gym-assign.sql in the Supabase SQL Editor.' : e.message); };
+      const add = async (rows) => {
+        const have = new Set((ctx.cache.gym_assign || []).map((a) => `${a.player_id}|${a.date}|${a.programme_id}`));
+        rows = rows.filter((r) => !have.has(`${r.player_id}|${r.date}|${r.programme_id}`));
+        if (!rows.length) { toast('Already assigned.'); return; }
+        const saved = await ctx.save('gym_assign', rows).catch(friendly);
+        (ctx.cache.gym_assign ||= []).push(...saved);
+        ctx.rerender();
+        return saved.length;
+      };
+      const drop = async (list) => {
+        for (const a of list) await ctx.del('gym_assign', { id: a.id }).catch(friendly);
+        const ids = new Set(list.map((a) => a.id));
+        ctx.cache.gym_assign = ctx.cache.gym_assign.filter((a) => !ids.has(a.id));
+        ctx.rerender();
+      };
+      $$('[data-asg]', root).forEach((s) => s.addEventListener('change', () => {
+        if (!s.value) return;
+        const [player_id, date] = s.dataset.asg.split('|');
+        busy(null, () => add([{ player_id, date, programme_id: s.value }]));
+      }));
+      $$('[data-squad]', root).forEach((s) => s.addEventListener('change', () => {
+        if (!s.value) return;
+        const date = s.dataset.squad;
+        busy(null, async () => { const n = await add(players.map((p) => ({ player_id: p.id, date, programme_id: s.value }))); if (n) toast(`${pById.get(s.value).title} given to ${n} player${n === 1 ? '' : 's'} on ${nice(date)}.`); });
+      }));
+      $$('[data-unasg]', root).forEach((b) => b.addEventListener('click', () => busy(null, () => drop(asg.filter((a) => a.id === b.dataset.unasg)))));
+      $$('[data-clearday]', root).forEach((b) => b.addEventListener('click', () => { if (confirm(`Remove every gym session on ${niceLong(b.dataset.clearday)}?`)) busy(null, () => drop(asg.filter((a) => a.date === b.dataset.clearday))); }));
+      $('#gp-clear', root).addEventListener('click', () => { if (confirm('Remove every gym session this week?')) busy(null, () => drop(asg)); });
+      $('#gp-copy', root).addEventListener('click', () => busy(null, async () => {
+        const prev = (ctx.cache.gym_assign || []).filter((a) => a.date >= addDays(ws, -7) && a.date < ws && pById.has(a.programme_id));
+        if (!prev.length) throw new Error('Nothing was assigned the week before.');
+        const n = await add(prev.map((a) => ({ player_id: a.player_id, date: addDays(a.date, 7), programme_id: a.programme_id })));
+        if (n) toast(`Copied ${n} session${n === 1 ? '' : 's'} from last week.`);
       }));
     },
   };
@@ -481,14 +616,29 @@ export function testsStaff(ctx) {
   const st = ctx.state;
   const recent = [...ctx.cache.tests].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 60);
   const testNames = [...new Set(ctx.cache.tests.map((t) => t.test))].sort();
+  const byName = new Map(ctx.ix.players.map((p) => [p.name.toLowerCase(), p.id]));
+  const tp = st.tparsed;
+  const tRows = tp ? tp.rows.map((r) => ({ ...r, test: r.test || st.tname || '' })) : [];
+  const tpOk = tRows.filter((r) => byName.has(r.name.toLowerCase()));
+  const tpMiss = [...new Set(tRows.filter((r) => !byName.has(r.name.toLowerCase())).map((r) => r.name))];
+  const tpTests = [...tpOk.reduce((m, r) => m.set(r.test, [...(m.get(r.test) || []), r]), new Map())];
   return {
     html: `<section class="card"><h3>Add a result</h3>
       <div class="form"><label>Player<select class="in" id="t-p">${playerOptions(ctx.ix, st.p, { blank: true })}</select></label><label>Date<input class="in" type="date" id="t-d" value="${esc(today())}"></label>
         <label>Test<input class="in" id="t-t" list="t-names" placeholder="e.g. CMJ"><datalist id="t-names">${testNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></label></div>
       <label class="full">Results – one per line as <code>Measure = value</code><textarea class="in" id="t-m" rows="3" placeholder="Jump Height (cm) = 41.2&#10;RSI-modified = 0.62"></textarea></label>
       <button class="btn pri" id="t-add">Save result</button></section>
-    <section class="card"><h3>Upload testing CSV</h3><p class="hint">Columns: <code>Name</code>, <code>Date</code>, <code>Test</code>, then one column per measure. If there’s no Test column, type the test name first.</p>
-      <div class="row wrap"><input class="in" id="t-csvname" placeholder="Test name (if not in the file)"><label class="file btn">Choose CSV<input type="file" id="t-csv" accept=".csv,text/csv"></label></div></section>
+    <section class="card"><h3>Upload testing data (CSV or Excel)</h3><p class="hint">Upload a CSV, or your testing database workbook (one sheet per test – the sheet name is used as the test name). It needs a <code>Name</code> and a <code>Date</code> column; a <code>Test</code> column is used if there is one, and every other column becomes a result. VALD exports work as they are. Results already saved for the same player, date and test are updated.</p>
+      <div class="row wrap"><input class="in" id="t-csvname" placeholder="Test name (CSV without a Test column)" value="${esc(st.tname || '')}"><label class="file btn pri">Choose file<input type="file" id="t-csv" accept=".csv,text/csv,.xlsx,.xlsm,.xls"></label></div>
+      ${tp ? `<p class="muted">${esc(tp.fileName)}</p>
+        <div class="tblw"><table class="tbl compact"><thead><tr><th>Test</th><th class="n">Results</th><th class="n">Players</th><th>Dates</th></tr></thead><tbody>
+        ${tpTests.map(([t, rs]) => { const ds = rs.map((r) => r.date).sort(); return `<tr><th>${esc(t || '— no test name —')}</th><td class="n">${rs.length}</td><td class="n">${new Set(rs.map((r) => r.name)).size}</td><td>${esc(nice(ds[0]))}${ds[0] !== ds[ds.length - 1] ? ` – ${esc(nice(ds[ds.length - 1]))}` : ''}</td></tr>`; }).join('')}
+        </tbody></table></div>
+        ${tp.errors.length ? `<p class="hint warn">Skipped: ${esc(tp.errors.join(' · '))}</p>` : ''}
+        ${tpMiss.length ? `<p class="hint">Not in the squad (skipped): ${esc(tpMiss.join(', '))}</p>` : ''}
+        ${tpOk.some((r) => !r.test) ? '<p class="hint warn">Some rows have no test name – type one above before saving.</p>' : ''}
+        <div class="row wrap"><button class="btn pri" id="t-save"${tpOk.length ? '' : ' disabled'}>Save ${tpOk.length} results</button> <button class="btn" id="t-cancel">Cancel</button></div>` : ''}
+    </section>
     <section class="card"><h3>Recent results</h3>${recent.length ? `<div class="tblw"><table class="tbl compact"><thead><tr><th>Date</th><th>Player</th><th>Test</th><th>Results</th><th></th></tr></thead><tbody>${recent.map((t) => `<tr><td>${esc(nice(t.date))}</td><th>${esc(nameOf(ctx.ix, t.player_id))}</th><td>${esc(t.test)}</td><td class="wrapcell">${Object.entries(t.metrics).slice(0, 4).map(([k, v]) => `${esc(k)}: <b>${esc(typeof v === 'number' ? fmt(v, v % 1 ? 2 : 0) : v)}</b>`).join(' · ')}</td><td class="acts"><button class="btn sm warn" data-del="${esc(t.id)}">Delete</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">None yet.</p>'}</section>`,
     bind(root) {
       $('#t-add', root).addEventListener('click', (e) => busy(e.target, async () => {
@@ -500,20 +650,29 @@ export function testsStaff(ctx) {
         st.p = pid;
         await ctx.save('tests', [{ player_id: pid, date, test, metrics }]); toast('Saved.'); await ctx.reload();
       }));
+      $('#t-csvname', root).addEventListener('change', () => { st.tname = val(root, '#t-csvname'); if (tp) ctx.rerender(); });
       $('#t-csv', root).addEventListener('change', (e) => {
         const f = e.target.files[0]; if (!f) return;
+        st.tname = val(root, '#t-csvname');
         busy(null, async () => {
-          const rows = readTestsCsv(parseCSV(await f.text()));
-          const fallback = val(root, '#t-csvname');
-          const byName = new Map(ctx.ix.players.map((p) => [p.name.toLowerCase(), p.id]));
-          const miss = [...new Set(rows.filter((r) => !byName.has(r.name.toLowerCase())).map((r) => r.name))];
-          const ok = rows.filter((r) => byName.has(r.name.toLowerCase()) && (r.test || fallback));
-          if (!ok.length) throw new Error(miss.length ? `No names matched your players (e.g. ${miss.slice(0, 3).join(', ')}).` : 'No rows with a test name. Type the test name first.');
-          if (!confirm(`Save ${ok.length} results?${miss.length ? `\n\nSkipped – not in the squad: ${miss.join(', ')}` : ''}`)) return;
-          await ctx.save('tests', ok.map((r) => ({ player_id: byName.get(r.name.toLowerCase()), date: r.date, test: r.test || fallback, metrics: r.metrics })));
-          toast(`Saved ${ok.length} results.`); await ctx.reload();
+          const rows = [], errors = [];
+          if (/\.(xlsx|xlsm|xls)$/i.test(f.name)) {
+            for (const t of await readTableWorkbook(f)) {
+              try { rows.push(...readTestsTable(t.rows, t.sheet.trim())); } catch (err) { errors.push(`${t.sheet} (${err.message.replace(/^“[^”]*”: /, '')})`); }
+            }
+          } else rows.push(...readTestsTable(parseCSV(await f.text()), ''));
+          if (!rows.length) throw new Error(errors.length ? `Nothing could be read: ${errors.join(' · ')}` : 'No results found in this file.');
+          st.tparsed = { fileName: f.name, rows, errors }; ctx.rerender();
         });
       });
+      $('#t-cancel', root)?.addEventListener('click', () => { st.tparsed = null; ctx.rerender(); });
+      $('#t-save', root)?.addEventListener('click', (e) => busy(e.target, async () => {
+        st.tname = val(root, '#t-csvname');
+        const ok = tp.rows.map((r) => ({ ...r, test: r.test || st.tname })).filter((r) => byName.has(r.name.toLowerCase()) && r.test);
+        if (!ok.length) throw new Error('No rows with a test name. Type the test name first.');
+        await ctx.save('tests', ok.map((r) => ({ player_id: byName.get(r.name.toLowerCase()), date: r.date, test: r.test, metrics: r.metrics })));
+        st.tparsed = null; toast(`Saved ${ok.length} results.`); await ctx.reload();
+      }));
       $$('[data-del]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => { await ctx.del('tests', { id: b.dataset.del }); await ctx.reload(); })));
     },
   };
@@ -615,5 +774,5 @@ export function access(ctx) {
   };
 }
 
-export const STAFF_VIEWS = { overview, players, import: importer, gps, gym: gymStaff, schedule, matches: matchesStaff, tests: testsStaff, nutrition: nutritionStaff, reports, access };
+export const STAFF_VIEWS = { overview, players, import: importer, gps, gym: gymStaff, gymplan: gymPlanner, schedule, matches: matchesStaff, tests: testsStaff, nutrition: nutritionStaff, reports, access };
 export { COLUMN_GUESS };

@@ -1,6 +1,6 @@
 // App shell: login, loading data, header + tabs, and routing between views.
 import { CONFIG } from '../config.js';
-import { createStore, TABLES } from './store.js';
+import { createStore, TABLES, OPTIONAL } from './store.js';
 import { esc, $, toast, initials } from './util.js';
 import { index } from './data.js';
 import { PLAYER_TABS, PLAYER_VIEWS } from './player.js';
@@ -79,7 +79,7 @@ async function signOut() { await S.store.signOut(); S.cache = null; S.tabState =
 // ---------------------------------------------------------------- data
 async function load() {
   const want = S.me.staff ? TABLES : TABLES.filter((t) => t !== 'player_logins' && t !== 'staff');
-  const res = await Promise.all(want.map((t) => S.store.all(t)));
+  const res = await Promise.all(want.map((t) => (OPTIONAL.has(t) ? S.store.all(t).catch(() => []) : S.store.all(t))));
   S.cache = Object.fromEntries(TABLES.map((t) => [t, []]));
   want.forEach((t, i) => { S.cache[t] = res[i]; });
   S.ix = index(S.cache);
